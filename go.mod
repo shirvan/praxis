@@ -28,7 +28,7 @@ require (
 	github.com/aws/aws-sdk-go-v2/service/sqs v1.42.24
 	github.com/aws/aws-sdk-go-v2/service/ssm v1.68.2
 	github.com/aws/aws-sdk-go-v2/service/sts v1.41.8
-	github.com/aws/smithy-go v1.27.1
+	github.com/aws/smithy-go v1.27.9
 	github.com/cloudevents/sdk-go/v2 v2.16.2
 	github.com/restatedev/sdk-go v0.23.0
 	github.com/spf13/cobra v1.10.2
