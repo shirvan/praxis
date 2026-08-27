@@ -1,5 +1,5 @@
 ---
-import ProductNav from '../../components/ProductNav.astro';
+import SiteNav from '../../components/SiteNav.astro';
 import SiteFooter from '../../components/SiteFooter.astro';
 import SiteLayout from '../../layouts/SiteLayout.astro';
 import { domains, resources } from '../../data/resources';
@@ -9,7 +9,7 @@ const lookupCount = resources.filter((resource) => resource.lookup).length;
 ---
 
 <SiteLayout title="AWS resources | Praxis" description="Browse the AWS resource kinds currently managed by Praxis.">
-  <ProductNav />
+  <SiteNav />
   <main>
     <header class="catalog-hero">
       <div class="shell">

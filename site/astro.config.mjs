@@ -26,7 +26,7 @@ export default defineConfig({
     }),
     starlight({
       title: 'Praxis',
-      description: 'A durable AWS infrastructure control plane powered by CUE and Restate.',
+      description: 'An open-source, self-hosted AWS infrastructure solution powered by CUE and Restate.',
       customCss: ['./src/styles/starlight.css'],
       social: [
         { icon: 'github', label: 'GitHub', href: 'https://github.com/shirvan/praxis' },

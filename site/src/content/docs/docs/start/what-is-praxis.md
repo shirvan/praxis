@@ -5,9 +5,9 @@ sidebar:
   order: 1
 ---
 
-Praxis is a durable AWS infrastructure control plane. You declare resources in typed CUE templates, inspect a plan, and submit the deployment. Praxis then continues observing those resources instead of forgetting them when the initial operation finishes.
+Praxis is an open-source, self-hosted solution for managing AWS infrastructure. You declare resources in typed CUE templates, inspect a plan, and submit the deployment. Praxis then continues observing those resources instead of forgetting them when the initial operation finishes.
 
-## What Praxis owns
+## What Praxis handles
 
 Praxis manages the full resource lifecycle:
 
@@ -29,7 +29,7 @@ A Praxis installation contains:
 - **Restate**, which stores durable execution progress and resource state.
 - **The Praxis CLI or HTTP clients**, which issue commands through Restate ingress.
 
-There is no Kubernetes dependency. Praxis can run in Docker Compose, directly on compute, or alongside an external Restate environment. Running it on Kubernetes is an optional deployment choice, not a product requirement.
+There is no Kubernetes dependency. Praxis can run in Docker Compose, directly on compute, or alongside an external Restate environment. Running it on Kubernetes is an optional deployment choice, not a Praxis requirement.
 
 ## Managed and observed resources
 

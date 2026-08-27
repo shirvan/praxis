@@ -1,5 +1,5 @@
 ---
-import ProductNav from '../../components/ProductNav.astro';
+import SiteNav from '../../components/SiteNav.astro';
 import CodeBlock from '../../components/CodeBlock.astro';
 import SiteFooter from '../../components/SiteFooter.astro';
 import SiteLayout from '../../layouts/SiteLayout.astro';
@@ -33,7 +33,7 @@ const importExample = `praxis import ${resource.kind} \\
 ---
 
 <SiteLayout title={`${resource.kind} | Praxis resources`} description={resource.description}>
-  <ProductNav />
+  <SiteNav />
   <main class="shell">
     <nav class="breadcrumbs" aria-label="Breadcrumb"><a href={`${base}resources/`}>Resources</a><span>/</span><span>{resource.kind}</span></nav>
     <header class="resource-header">

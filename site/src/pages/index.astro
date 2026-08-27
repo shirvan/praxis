@@ -1,5 +1,5 @@
 ---
-import ProductNav from '../components/ProductNav.astro';
+import SiteNav from '../components/SiteNav.astro';
 import SiteFooter from '../components/SiteFooter.astro';
 import SiteLayout from '../layouts/SiteLayout.astro';
 
@@ -7,21 +7,22 @@ const base = `${import.meta.env.BASE_URL.replace(/\/$/, '')}/`;
 ---
 
 <SiteLayout
-  title="Praxis | Durable AWS infrastructure control plane"
-  description="Declare AWS infrastructure in CUE, preview changes, deploy durably, import existing resources, and continuously reconcile drift without Kubernetes."
+  title="Praxis | Open-source AWS infrastructure solution"
+  description="Praxis is an open-source, self-hosted solution for declaring, deploying, and continuously reconciling AWS infrastructure with CUE and Restate."
 >
-  <ProductNav />
+  <SiteNav />
 
   <main>
     <section class="hero">
       <div class="hero-glow" aria-hidden="true"></div>
       <div class="shell hero-grid">
         <div class="hero-copy">
-          <p class="eyebrow"><span></span> Desired state for AWS</p>
+          <p class="eyebrow"><span></span> Open-source AWS infrastructure</p>
           <h1>Your AWS infrastructure, continuously converged.</h1>
           <p class="hero-lead">
-            Declare resources in CUE. Preview changes, deploy with durable execution, import what
-            already exists, and keep desired and actual state aligned without Kubernetes.
+            Praxis is a self-hosted solution for declaring resources in CUE, previewing changes,
+            deploying durably, importing what already exists, and keeping desired and actual state
+            aligned without Kubernetes.
           </p>
           <div class="actions">
             <a class="button primary" href={`${base}docs/start/first-deployment/`}>Deploy your first stack</a>
@@ -82,12 +83,12 @@ const base = `${import.meta.env.BASE_URL.replace(/\/$/, '')}/`;
       </div>
     </section>
 
-    <section class="workflow" id="product">
+    <section class="workflow" id="praxis">
       <div class="shell">
         <div class="section-heading">
           <p class="eyebrow">Declare through reconcile</p>
           <h2>Use one resource model for every stage.</h2>
-          <p>Praxis owns the path from declaration to durable operation. The same desired state drives planning, provisioning, observation, and reconciliation.</p>
+          <p>Praxis connects declaration to durable operation. The same desired state drives planning, provisioning, observation, and reconciliation.</p>
         </div>
 
         <div class="workflow-grid">
