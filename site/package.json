@@ -8,7 +8,7 @@
     "preview": "astro preview"
   },
   "dependencies": {
-    "@astrojs/markdown-remark": "7.2.1",
+    "@astrojs/markdown-remark": "7.2.4",
     "@astrojs/starlight": "0.41.3",
     "astro": "7.1.1",
     "astro-d2": "^0.13.1",
