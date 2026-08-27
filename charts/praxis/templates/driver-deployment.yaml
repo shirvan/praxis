@@ -27,19 +27,25 @@ spec:
         praxis.io/driver-pack: {{ $name }}
     spec:
       {{- include "praxis.imagePullSecrets" $ | nindent 6 }}
+      serviceAccountName: {{ include "praxis.serviceAccountName" $ }}
+      automountServiceAccountToken: {{ $.Values.serviceAccount.automountServiceAccountToken }}
+      securityContext:
+        {{- toYaml $.Values.podSecurityContext | nindent 8 }}
       containers:
         - name: praxis-{{ $name }}
           image: {{ include "praxis.image" (dict "component" $name "image" $config.image "global" $.Values.global) }}
           imagePullPolicy: {{ $.Values.global.imagePullPolicy }}
+          securityContext:
+            {{- toYaml $.Values.containerSecurityContext | nindent 12 }}
           ports:
             - name: restate
               containerPort: 9080
           envFrom:
             - configMapRef:
                 name: {{ include "praxis.fullname" $ }}-config
-            {{- if and (eq $.Values.account.credentialSource "static") $.Values.account.accessKeyId }}
+            {{- if eq $.Values.account.credentialSource "static" }}
             - secretRef:
-                name: {{ include "praxis.fullname" $ }}-credentials
+                name: {{ include "praxis.credentialsSecretName" $ }}
             {{- end }}
           readinessProbe:
             tcpSocket:

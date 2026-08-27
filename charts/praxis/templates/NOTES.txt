@@ -1,13 +1,7 @@
 Praxis has been deployed to namespace {{ .Release.Namespace }}.
-{{ if .Values.restate.enabled }}
 Bundled Restate is running. Forward the ingress to your local machine:
 
   kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "praxis.fullname" . }}-restate 8080:8080
-{{ else }}
-Using external Restate:
-  Ingress: {{ .Values.restate.external.ingressUrl }}
-  Admin:   {{ .Values.restate.external.adminUrl }}
-{{ end }}
 Point the CLI at the ingress endpoint:
 
   export PRAXIS_RESTATE_ENDPOINT={{ include "praxis.restateIngressUrl" . }}

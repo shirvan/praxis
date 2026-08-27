@@ -1,4 +1,3 @@
-{{- if .Values.restate.enabled }}
 apiVersion: v1
 kind: Service
 metadata:
@@ -20,4 +19,3 @@ spec:
     - name: metrics
       port: 9071
       targetPort: metrics
-{{- end }}

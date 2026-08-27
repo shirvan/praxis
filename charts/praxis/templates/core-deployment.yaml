@@ -20,23 +20,36 @@ spec:
         app.kubernetes.io/component: core
     spec:
       {{- include "praxis.imagePullSecrets" . | nindent 6 }}
+      serviceAccountName: {{ include "praxis.serviceAccountName" . }}
+      automountServiceAccountToken: {{ .Values.serviceAccount.automountServiceAccountToken }}
+      securityContext:
+        {{- toYaml .Values.podSecurityContext | nindent 8 }}
       containers:
         - name: praxis-core
           image: {{ include "praxis.image" (dict "component" "core" "image" .Values.core.image "global" .Values.global) }}
           imagePullPolicy: {{ .Values.global.imagePullPolicy }}
+          securityContext:
+            {{- toYaml .Values.containerSecurityContext | nindent 12 }}
           ports:
             - name: restate
               containerPort: 9080
           envFrom:
             - configMapRef:
                 name: {{ include "praxis.fullname" . }}-config
-            {{- if and (eq .Values.account.credentialSource "static") .Values.account.accessKeyId }}
+            {{- if eq .Values.account.credentialSource "static" }}
             - secretRef:
-                name: {{ include "praxis.fullname" . }}-credentials
+                name: {{ include "praxis.credentialsSecretName" . }}
             {{- end }}
           env:
             - name: PRAXIS_RESTATE_ENDPOINT
               value: {{ include "praxis.restateIngressUrl" . | quote }}
+            {{- if or .Values.savedPlans.existingSecret .Values.savedPlans.signingKey }}
+            - name: PRAXIS_PLAN_SIGNING_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "praxis.savedPlanSecretName" . }}
+                  key: {{ .Values.savedPlans.secretKey }}
+            {{- end }}
           readinessProbe:
             tcpSocket:
               port: restate

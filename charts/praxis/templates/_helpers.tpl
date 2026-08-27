@@ -6,6 +6,31 @@ Chart name.
 {{- end }}
 
 {{/*
+Service account used by Praxis Core and driver packs.
+*/}}
+{{- define "praxis.serviceAccountName" -}}
+{{- if .Values.serviceAccount.create -}}
+{{- default (printf "%s-workloads" (include "praxis.fullname" .)) .Values.serviceAccount.name -}}
+{{- else -}}
+{{- default "default" .Values.serviceAccount.name -}}
+{{- end -}}
+{{- end }}
+
+{{/*
+Secret holding static AWS credentials.
+*/}}
+{{- define "praxis.credentialsSecretName" -}}
+{{- default (printf "%s-credentials" (include "praxis.fullname" .)) .Values.account.existingSecret -}}
+{{- end }}
+
+{{/*
+Secret holding the saved-plan HMAC key.
+*/}}
+{{- define "praxis.savedPlanSecretName" -}}
+{{- default (printf "%s-plan-signing" (include "praxis.fullname" .)) .Values.savedPlans.existingSecret -}}
+{{- end }}
+
+{{/*
 Fully qualified app name.
 */}}
 {{- define "praxis.fullname" -}}
@@ -50,25 +75,17 @@ app.kubernetes.io/instance: {{ .root.Release.Name }}
 {{- end }}
 
 {{/*
-Resolve the Restate ingress URL (internal service or external).
+Resolve the bundled Restate ingress URL.
 */}}
 {{- define "praxis.restateIngressUrl" -}}
-{{- if .Values.restate.enabled -}}
 http://{{ include "praxis.fullname" . }}-restate.{{ .Release.Namespace }}:8080
-{{- else -}}
-{{- required "restate.external.ingressUrl is required when restate.enabled=false" .Values.restate.external.ingressUrl -}}
-{{- end -}}
 {{- end }}
 
 {{/*
-Resolve the Restate admin URL (internal service or external).
+Resolve the bundled Restate admin URL.
 */}}
 {{- define "praxis.restateAdminUrl" -}}
-{{- if .Values.restate.enabled -}}
 http://{{ include "praxis.fullname" . }}-restate.{{ .Release.Namespace }}:9070
-{{- else -}}
-{{- required "restate.external.adminUrl is required when restate.enabled=false" .Values.restate.external.adminUrl -}}
-{{- end -}}
 {{- end }}
 
 {{/*

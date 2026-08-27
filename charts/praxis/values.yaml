@@ -14,17 +14,59 @@ global:
   # -- Image pull secrets (if using a private registry)
   imagePullSecrets: []
 
+# -- Service account used by Core and driver packs. Add AWS workload-identity
+# annotations here and use account.credentialSource=default to avoid static keys.
+serviceAccount:
+  create: true
+  name: ""
+  annotations: {}
+  automountServiceAccountToken: false
+
+# -- Security defaults for the distroless Praxis containers.
+podSecurityContext:
+  runAsNonRoot: true
+  seccompProfile:
+    type: RuntimeDefault
+containerSecurityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop: ["ALL"]
+
+networkPolicy:
+  # -- Restrict the service-handler and Restate ports to this release.
+  enabled: true
+  # -- Additional NetworkPolicyPeer entries allowed to call Restate ingress
+  # (port 8080). Admin port 9070 remains private to this release.
+  extraRestateIngress: []
+  # -- Additional NetworkPolicyPeer entries allowed to scrape metrics (9071).
+  extraMetricsIngress: []
+
 # ---------------------------------------------------------------------------
 # Restate — durable execution runtime
 # ---------------------------------------------------------------------------
 
 restate:
-  # -- Deploy a bundled Restate instance. Set to false to use Restate Cloud
-  # or an existing external Restate instance.
-  enabled: true
+  # Praxis alpha supports the bundled, self-hosted Restate runtime only. The
+  # authenticated callback path required by managed Restate is not shipped.
   image:
     repository: docker.restate.dev/restatedev/restate
     tag: "1.6"
+  requestIdentity:
+    # -- Existing Secret containing Restate's ED25519 private PEM. When set,
+    # publicKeys is required and every Praxis handler verifies requests.
+    existingSecret: ""
+    # -- Secret key containing the private PEM.
+    privateKeyKey: private.pem
+    # -- Public keys derived from that PEM, in publickeyv1_... format.
+    publicKeys: []
+  podSecurityContext:
+    seccompProfile:
+      type: RuntimeDefault
+  containerSecurityContext:
+    allowPrivilegeEscalation: false
+    capabilities:
+      drop: ["ALL"]
   # -- Persistent storage for Restate journal
   storage:
     size: 10Gi
@@ -37,13 +79,6 @@ restate:
     limits:
       cpu: "1"
       memory: 1Gi
-  # -- External Restate endpoint configuration (used when restate.enabled=false).
-  external:
-    # -- Restate ingress URL (e.g. https://<env>.dev.restate.cloud:8080)
-    ingressUrl: ""
-    # -- Restate admin URL (e.g. https://<env>.dev.restate.cloud:9070)
-    adminUrl: ""
-
 # ---------------------------------------------------------------------------
 # AWS configuration
 # ---------------------------------------------------------------------------
@@ -65,9 +100,14 @@ account:
   region: ""
   # -- Credential source: "static", "role", or "default"
   credentialSource: default
-  # -- Access key for static credentials (pass via --set at install time)
+  # -- Existing Secret for static credentials. It must contain
+  # PRAXIS_ACCOUNT_ACCESS_KEY_ID, PRAXIS_ACCOUNT_SECRET_ACCESS_KEY,
+  # AWS_ACCESS_KEY_ID, and AWS_SECRET_ACCESS_KEY.
+  existingSecret: ""
+  # -- Access key for local evaluation only. Prefer existingSecret, or use
+  # workload identity with credentialSource=default in AWS environments.
   accessKeyId: ""
-  # -- Secret key for static credentials (pass via --set at install time)
+  # -- Secret key paired with accessKeyId for local evaluation only.
   secretAccessKey: ""
   # -- Role ARN for role-based credentials
   roleArn: ""
@@ -92,6 +132,21 @@ core:
     limits:
       cpu: 500m
       memory: 256Mi
+
+# ---------------------------------------------------------------------------
+# Saved-plan authentication
+# ---------------------------------------------------------------------------
+
+savedPlans:
+  # -- Maximum age accepted by Core for a signed saved plan.
+  maxAge: 1h
+  # -- Existing Secret containing the signing key (recommended).
+  existingSecret: ""
+  # -- Key within existingSecret.
+  secretKey: PRAXIS_PLAN_SIGNING_KEY
+  # -- Inline key for local evaluation only; must contain at least 32 bytes.
+  # Saved-plan export/apply remains disabled when neither source is configured.
+  signingKey: ""
 
 # ---------------------------------------------------------------------------
 # Driver packs — domain-grouped resource drivers
@@ -203,3 +258,19 @@ registration:
   image:
     repository: curlimages/curl
     tag: "8.12.1"
+  podSecurityContext:
+    runAsNonRoot: true
+    seccompProfile:
+      type: RuntimeDefault
+  containerSecurityContext:
+    allowPrivilegeEscalation: false
+    readOnlyRootFilesystem: true
+    capabilities:
+      drop: ["ALL"]
+  resources:
+    requests:
+      cpu: 10m
+      memory: 16Mi
+    limits:
+      cpu: 100m
+      memory: 64Mi

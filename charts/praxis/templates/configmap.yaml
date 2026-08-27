@@ -8,6 +8,16 @@ metadata:
 data:
   PRAXIS_LISTEN_ADDR: "0.0.0.0:9080"
   PRAXIS_SCHEMA_DIR: "/schemas"
+  PRAXIS_SAVED_PLAN_MAX_AGE: {{ .Values.savedPlans.maxAge | quote }}
+  {{- if and .Values.restate.requestIdentity.publicKeys (not .Values.restate.requestIdentity.existingSecret) }}
+  {{- fail "restate.requestIdentity.existingSecret is required when publicKeys are configured" }}
+  {{- end }}
+  {{- if and .Values.restate.requestIdentity.existingSecret (not .Values.restate.requestIdentity.publicKeys) }}
+  {{- fail "restate.requestIdentity.publicKeys is required when existingSecret is configured" }}
+  {{- end }}
+  {{- with .Values.restate.requestIdentity.publicKeys }}
+  PRAXIS_RESTATE_IDENTITY_KEYS: {{ join "," . | quote }}
+  {{- end }}
   AWS_REGION: {{ .Values.aws.region | quote }}
   AWS_DEFAULT_REGION: {{ .Values.aws.region | quote }}
   PRAXIS_ACCOUNT_NAME: {{ .Values.account.name | quote }}

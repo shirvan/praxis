@@ -11,13 +11,27 @@ metadata:
     "helm.sh/hook-weight": "5"
     "helm.sh/hook-delete-policy": before-hook-creation,hook-succeeded
 spec:
+  activeDeadlineSeconds: 300
   backoffLimit: 5
   template:
+    metadata:
+      labels:
+        {{- include "praxis.labels" . | nindent 8 }}
+        {{- include "praxis.selectorLabels" (dict "root" . "component" "registration") | nindent 8 }}
+        app.kubernetes.io/component: registration
     spec:
       restartPolicy: OnFailure
+      automountServiceAccountToken: false
+      securityContext:
+        {{- toYaml .Values.registration.podSecurityContext | nindent 8 }}
       containers:
         - name: register
           image: "{{ .Values.registration.image.repository }}:{{ .Values.registration.image.tag }}"
+          imagePullPolicy: {{ .Values.global.imagePullPolicy }}
+          securityContext:
+            {{- toYaml .Values.registration.containerSecurityContext | nindent 12 }}
+          resources:
+            {{- toYaml .Values.registration.resources | nindent 12 }}
           command:
             - /bin/sh
             - -c
@@ -28,7 +42,7 @@ spec:
               FN="{{ include "praxis.fullname" . }}"
 
               echo "Waiting for Restate admin at ${ADMIN_URL}..."
-              until curl -sf "${ADMIN_URL}/health" > /dev/null 2>&1; do
+              until curl -sf --connect-timeout 5 --max-time 10 "${ADMIN_URL}/health" > /dev/null 2>&1; do
                 echo "  Restate not ready, retrying in 3s..."
                 sleep 3
               done
@@ -38,7 +52,7 @@ spec:
                 local name=$1
                 local url=$2
                 echo "Registering ${name} at ${url}..."
-                curl -fsS -o /dev/null -X POST "${ADMIN_URL}/deployments" \
+                curl -fsS --connect-timeout 5 --max-time 30 -o /dev/null -X POST "${ADMIN_URL}/deployments" \
                   -H 'content-type: application/json' \
                   -d "{\"uri\": \"${url}\", \"force\": true}"
                 echo "  OK: ${name}"
