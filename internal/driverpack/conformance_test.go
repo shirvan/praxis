@@ -167,6 +167,10 @@ func TestProductionDriversImplementLifecycleContract(t *testing.T) {
 						handler.OutputPayload().ContentType != nil,
 						contract,
 					)
+					if name == "Provision" || name == "Import" || name == "Delete" || name == "ClearState" {
+						require.NotNil(t, handler.GetOptions().IngressPrivate)
+						assert.True(t, *handler.GetOptions().IngressPrivate, "production mutation handlers must be callable only by services")
+					}
 				}
 
 				for name := range handlers {

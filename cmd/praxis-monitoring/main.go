@@ -7,8 +7,6 @@ import (
 	"os/signal"
 	"syscall"
 
-	"github.com/restatedev/sdk-go/server"
-
 	"github.com/shirvan/praxis/internal/core/authservice"
 	"github.com/shirvan/praxis/internal/core/config"
 	monitoringpack "github.com/shirvan/praxis/internal/driverpack/monitoring"
@@ -18,7 +16,7 @@ func main() {
 	cfg := config.Load()
 	auth := authservice.NewAuthClient()
 
-	srv := server.NewRestate()
+	srv := config.NewRestateServer(cfg)
 	for _, definition := range monitoringpack.Definitions(auth) {
 		srv.Bind(definition)
 	}

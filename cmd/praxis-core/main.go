@@ -34,7 +34,6 @@ import (
 
 	restate "github.com/restatedev/sdk-go"
 	"github.com/restatedev/sdk-go/ingress"
-	"github.com/restatedev/sdk-go/server"
 
 	"github.com/shirvan/praxis/internal/core/authservice"
 	"github.com/shirvan/praxis/internal/core/command"
@@ -71,45 +70,49 @@ func main() {
 	// Register every Core service with the Restate server.
 	// restate.Reflect() uses Go struct method signatures to auto-generate
 	// Restate handler definitions (Virtual Objects, Workflows, plain Services).
-	srv := server.NewRestate().
+	srv := config.NewRestateServer(cfg).
 		// AuthService: manages AWS account credentials as durable state.
-		Bind(restate.Reflect(authservice.NewAuthService(bootstrap), rp)).
+		Bind(authservice.Definition(authservice.NewAuthService(bootstrap), rp)).
 		// WorkspaceService: CRUD for named workspaces (e.g., "staging", "prod").
 		Bind(restate.Reflect(workspace.NewWorkspaceService(cfg.SchemaDir), rp)).
 		// WorkspaceIndex: cross-workspace listing using a durable index object.
-		Bind(restate.Reflect(workspace.WorkspaceIndex{}, rp)).
+		Bind(workspace.IndexDefinition(rp)).
 		// PraxisCommandService: the main command handlers (plan, apply, deploy, etc.).
 		Bind(restate.Reflect(command.NewPraxisCommandService(cfg, authClient, providers), rp)).
 		// DeploymentWorkflow: durable workflow that orchestrates create/update deploys.
-		Bind(restate.Reflect(orchestrator.NewDeploymentWorkflow(providers), rp)).
+		Bind(orchestrator.DeploymentWorkflowDefinition(orchestrator.NewDeploymentWorkflow(providers), rp)).
 		// DeploymentDeleteWorkflow: durable workflow that orchestrates resource deletion.
-		Bind(restate.Reflect(orchestrator.NewDeploymentDeleteWorkflow(providers), rp)).
+		Bind(orchestrator.DeploymentDeleteWorkflowDefinition(orchestrator.NewDeploymentDeleteWorkflow(providers), rp)).
 		// DeploymentRollbackWorkflow: durable workflow for deployment rollbacks.
-		Bind(restate.Reflect(orchestrator.NewDeploymentRollbackWorkflow(providers), rp)).
+		Bind(orchestrator.DeploymentRollbackWorkflowDefinition(orchestrator.NewDeploymentRollbackWorkflow(providers), rp)).
+		// StateMoveWorkflow: durable cross-deployment state and ownership transfer.
+		Bind(restate.Reflect(orchestrator.StateMoveWorkflow{}, rp)).
 		// DeploymentStateObj: per-deployment read model (status, resources, errors).
-		Bind(restate.Reflect(orchestrator.DeploymentStateObj{}, rp)).
+		Bind(orchestrator.DeploymentStateDefinition(rp)).
 		// DeploymentIndex: cross-deployment listing and search index.
-		Bind(restate.Reflect(orchestrator.DeploymentIndex{}, rp)).
+		Bind(orchestrator.DeploymentIndexDefinition(rp)).
 		// ResourceIndex: cross-deployment resource listing and search by Kind.
-		Bind(restate.Reflect(orchestrator.ResourceIndex{}, rp)).
+		Bind(orchestrator.ResourceIndexDefinition(rp)).
 		// TemplateRegistry: stores and retrieves versioned templates.
 		Bind(restate.Reflect(registry.TemplateRegistry{}, rp)).
 		// TemplateIndex: searchable index over all registered templates.
-		Bind(restate.Reflect(registry.TemplateIndex{}, rp)).
+		Bind(registry.TemplateIndexDefinition(rp)).
 		// PolicyRegistry: stores CUE-based validation policies.
 		Bind(restate.Reflect(registry.PolicyRegistry{}, rp)).
 		// EventBus: CloudEvents entrypoint (validation, sequencing, fan-out).
-		Bind(restate.Reflect(orchestrator.NewEventBus(cfg.SchemaDir), rp)).
+		Bind(orchestrator.EventBusDefinition(cfg.SchemaDir, rp)).
 		// DeploymentEventStore: chunked per-deployment event streams.
-		Bind(restate.Reflect(orchestrator.DeploymentEventStore{}, rp)).
+		Bind(orchestrator.DeploymentEventStoreDefinition(rp)).
 		// ResourceEventOwner: resource → deployment ownership for drift events.
-		Bind(restate.Reflect(orchestrator.ResourceEventOwnerObj{}, rp)).
+		Bind(orchestrator.ResourceEventOwnerDefinition(providers, rp)).
 		// ResourceEventBridge: receives drift reports from drivers, emits CloudEvents.
-		Bind(restate.Reflect(orchestrator.ResourceEventBridge{}, rp)).
+		Bind(orchestrator.ResourceEventBridgeDefinition(rp)).
 		// SinkRouter: delivers events to notification sinks with retries.
-		Bind(restate.Reflect(orchestrator.SinkRouter{}, rp)).
+		Bind(orchestrator.SinkRouterDefinition(rp)).
+		// SinkDeliveryOutbox: ordered, durable delivery per sink and deployment.
+		Bind(orchestrator.SinkDeliveryOutboxDefinition(rp)).
 		// NotificationSinkConfig: stores registered notification sinks.
-		Bind(restate.Reflect(orchestrator.NewNotificationSinkConfig(cfg.SchemaDir), rp))
+		Bind(orchestrator.NotificationSinkConfigDefinition(cfg.SchemaDir, rp))
 
 	// If a policy seed directory is configured, load .cue files in the background.
 	// This runs in a goroutine because it needs the Restate server to be accepting

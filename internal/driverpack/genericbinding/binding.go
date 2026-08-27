@@ -18,5 +18,12 @@ func (definition) GenericLifecycleBinding() {}
 // Reflect only accepts a generic lifecycle driver and preserves a marker on
 // the returned definition for inventory conformance tests.
 func Reflect(value driver, opts ...restate.ServiceDefinitionOption) restate.ServiceDefinition {
-	return definition{ServiceDefinition: restate.Reflect(value, opts...)}
+	reflected := restate.Reflect(value, opts...)
+	// State-creating and destructive handlers must pass through Core so account
+	// scoping, ownership, policy, and deployment state cannot be bypassed through
+	// public ingress. Internal service calls remain valid.
+	for _, handler := range []string{"Provision", "Import", "Delete", "ClearState"} {
+		reflected.ConfigureHandler(handler, restate.WithIngressPrivate(true))
+	}
+	return definition{ServiceDefinition: reflected}
 }
