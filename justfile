@@ -27,6 +27,9 @@ test_heartbeat_seconds := "30"
 # The serial integration suite starts isolated Restate testcontainers. Twenty
 # minutes is too narrow on Docker Desktop even when every assertion is healthy.
 integration_timeout := env_var_or_default("PRAXIS_INTEGRATION_TIMEOUT", "60m")
+# Schema output changes across CUE releases. Pin the generator so local and CI
+# drift checks are byte-for-byte reproducible regardless of a developer's PATH.
+cue_cmd := "go run cuelang.org/go/cmd/cue@v0.16.0"
 
 # ─── Development ────────────────────────────────────────────
 
@@ -176,6 +179,18 @@ build:
     go build -o bin/praxis-identity ./cmd/praxis-identity
     go build -o bin/praxis-monitoring ./cmd/praxis-monitoring
 
+# Scan the exact binaries we ship. Source-mode scans include Restate's
+# testcontainer-only dependency graph and can report code that is not linked
+# into any Praxis artifact.
+vuln-check: build
+    go run golang.org/x/vuln/cmd/govulncheck@v1.7.0 -mode=binary bin/praxis
+    go run golang.org/x/vuln/cmd/govulncheck@v1.7.0 -mode=binary bin/praxis-core
+    go run golang.org/x/vuln/cmd/govulncheck@v1.7.0 -mode=binary bin/praxis-storage
+    go run golang.org/x/vuln/cmd/govulncheck@v1.7.0 -mode=binary bin/praxis-network
+    go run golang.org/x/vuln/cmd/govulncheck@v1.7.0 -mode=binary bin/praxis-compute
+    go run golang.org/x/vuln/cmd/govulncheck@v1.7.0 -mode=binary bin/praxis-identity
+    go run golang.org/x/vuln/cmd/govulncheck@v1.7.0 -mode=binary bin/praxis-monitoring
+
 # Build CLI binary only
 build-cli:
     go build -o bin/praxis ./cmd/praxis
@@ -188,39 +203,39 @@ test-production-topology: build-cli
 # Generate JSON Schema artifacts for CloudEvent payload definitions.
 generate-event-schemas:
     mkdir -p schemas/events/gen
-    cue export schemas/events/command.cue --out jsonschema -e '#CommandApplyData' > schemas/events/gen/command-apply.json
-    cue export schemas/events/command.cue --out jsonschema -e '#CommandDeleteData' > schemas/events/gen/command-delete.json
-    cue export schemas/events/command.cue --out jsonschema -e '#CommandImportData' > schemas/events/gen/command-import.json
-    cue export schemas/events/command.cue --out jsonschema -e '#CommandCancelData' > schemas/events/gen/command-cancel.json
-    cue export schemas/events/lifecycle.cue --out jsonschema -e '#DeploymentSubmittedData' > schemas/events/gen/deployment-submitted.json
-    cue export schemas/events/lifecycle.cue --out jsonschema -e '#DeploymentStartedData' > schemas/events/gen/deployment-started.json
-    cue export schemas/events/lifecycle.cue --out jsonschema -e '#DeploymentCompletedData' > schemas/events/gen/deployment-completed.json
-    cue export schemas/events/lifecycle.cue --out jsonschema -e '#DeploymentFailedData' > schemas/events/gen/deployment-failed.json
-    cue export schemas/events/lifecycle.cue --out jsonschema -e '#DeploymentCancelledData' > schemas/events/gen/deployment-cancelled.json
-    cue export schemas/events/lifecycle.cue --out jsonschema -e '#DeploymentDeleteStartedData' > schemas/events/gen/deployment-delete-started.json
-    cue export schemas/events/lifecycle.cue --out jsonschema -e '#DeploymentDeleteCompletedData' > schemas/events/gen/deployment-delete-completed.json
-    cue export schemas/events/lifecycle.cue --out jsonschema -e '#DeploymentDeleteFailedData' > schemas/events/gen/deployment-delete-failed.json
-    cue export schemas/events/lifecycle.cue --out jsonschema -e '#DeploymentApprovalRequestedData' > schemas/events/gen/deployment-approval-requested.json
-    cue export schemas/events/lifecycle.cue --out jsonschema -e '#DeploymentApprovalApprovedData' > schemas/events/gen/deployment-approval-approved.json
-    cue export schemas/events/lifecycle.cue --out jsonschema -e '#DeploymentApprovalRejectedData' > schemas/events/gen/deployment-approval-rejected.json
-    cue export schemas/events/lifecycle.cue --out jsonschema -e '#ResourceReplaceStartedData' > schemas/events/gen/resource-replace-started.json
-    cue export schemas/events/lifecycle.cue --out jsonschema -e '#ResourceAutoReplaceStartedData' > schemas/events/gen/resource-auto-replace-started.json
-    cue export schemas/events/lifecycle.cue --out jsonschema -e '#ResourceDispatchedData' > schemas/events/gen/resource-dispatched.json
-    cue export schemas/events/lifecycle.cue --out jsonschema -e '#ResourceReadyData' > schemas/events/gen/resource-ready.json
-    cue export schemas/events/lifecycle.cue --out jsonschema -e '#ResourceErrorData' > schemas/events/gen/resource-error.json
-    cue export schemas/events/lifecycle.cue --out jsonschema -e '#ResourceSkippedData' > schemas/events/gen/resource-skipped.json
-    cue export schemas/events/lifecycle.cue --out jsonschema -e '#ResourceDeleteStartedData' > schemas/events/gen/resource-delete-started.json
-    cue export schemas/events/lifecycle.cue --out jsonschema -e '#ResourceDeletedData' > schemas/events/gen/resource-deleted.json
-    cue export schemas/events/lifecycle.cue --out jsonschema -e '#ResourceDeleteErrorData' > schemas/events/gen/resource-delete-error.json
-    cue export schemas/events/drift.cue --out jsonschema -e '#DriftDetectedData' > schemas/events/gen/drift-detected.json
-    cue export schemas/events/drift.cue --out jsonschema -e '#DriftCorrectedData' > schemas/events/gen/drift-corrected.json
-    cue export schemas/events/drift.cue --out jsonschema -e '#DriftExternalDeleteData' > schemas/events/gen/drift-external-delete.json
-    cue export schemas/events/policy.cue --out jsonschema -e '#PolicyPreventedDestroyData' > schemas/events/gen/policy-prevented-destroy.json
-    cue export schemas/events/policy.cue --out jsonschema -e '#ForceDeleteOverrideData' > schemas/events/gen/policy-force-delete-override.json
-    cue export schemas/events/system.cue --out jsonschema -e '#SinkRegisteredData' > schemas/events/gen/system-sink-registered.json
-    cue export schemas/events/system.cue --out jsonschema -e '#SinkRemovedData' > schemas/events/gen/system-sink-removed.json
-    cue export schemas/events/system.cue --out jsonschema -e '#SinkDeliveryFailedData' > schemas/events/gen/system-sink-delivery-failed.json
-    cue export schemas/events/system.cue --out jsonschema -e '#RetentionEventData' > schemas/events/gen/system-retention-event.json
+    {{cue_cmd}} export schemas/events/command.cue --out jsonschema -e '#CommandApplyData' > schemas/events/gen/command-apply.json
+    {{cue_cmd}} export schemas/events/command.cue --out jsonschema -e '#CommandDeleteData' > schemas/events/gen/command-delete.json
+    {{cue_cmd}} export schemas/events/command.cue --out jsonschema -e '#CommandImportData' > schemas/events/gen/command-import.json
+    {{cue_cmd}} export schemas/events/command.cue --out jsonschema -e '#CommandCancelData' > schemas/events/gen/command-cancel.json
+    {{cue_cmd}} export schemas/events/lifecycle.cue --out jsonschema -e '#DeploymentSubmittedData' > schemas/events/gen/deployment-submitted.json
+    {{cue_cmd}} export schemas/events/lifecycle.cue --out jsonschema -e '#DeploymentStartedData' > schemas/events/gen/deployment-started.json
+    {{cue_cmd}} export schemas/events/lifecycle.cue --out jsonschema -e '#DeploymentCompletedData' > schemas/events/gen/deployment-completed.json
+    {{cue_cmd}} export schemas/events/lifecycle.cue --out jsonschema -e '#DeploymentFailedData' > schemas/events/gen/deployment-failed.json
+    {{cue_cmd}} export schemas/events/lifecycle.cue --out jsonschema -e '#DeploymentCancelledData' > schemas/events/gen/deployment-cancelled.json
+    {{cue_cmd}} export schemas/events/lifecycle.cue --out jsonschema -e '#DeploymentDeleteStartedData' > schemas/events/gen/deployment-delete-started.json
+    {{cue_cmd}} export schemas/events/lifecycle.cue --out jsonschema -e '#DeploymentDeleteCompletedData' > schemas/events/gen/deployment-delete-completed.json
+    {{cue_cmd}} export schemas/events/lifecycle.cue --out jsonschema -e '#DeploymentDeleteFailedData' > schemas/events/gen/deployment-delete-failed.json
+    {{cue_cmd}} export schemas/events/lifecycle.cue --out jsonschema -e '#DeploymentApprovalRequestedData' > schemas/events/gen/deployment-approval-requested.json
+    {{cue_cmd}} export schemas/events/lifecycle.cue --out jsonschema -e '#DeploymentApprovalApprovedData' > schemas/events/gen/deployment-approval-approved.json
+    {{cue_cmd}} export schemas/events/lifecycle.cue --out jsonschema -e '#DeploymentApprovalRejectedData' > schemas/events/gen/deployment-approval-rejected.json
+    {{cue_cmd}} export schemas/events/lifecycle.cue --out jsonschema -e '#ResourceReplaceStartedData' > schemas/events/gen/resource-replace-started.json
+    {{cue_cmd}} export schemas/events/lifecycle.cue --out jsonschema -e '#ResourceAutoReplaceStartedData' > schemas/events/gen/resource-auto-replace-started.json
+    {{cue_cmd}} export schemas/events/lifecycle.cue --out jsonschema -e '#ResourceDispatchedData' > schemas/events/gen/resource-dispatched.json
+    {{cue_cmd}} export schemas/events/lifecycle.cue --out jsonschema -e '#ResourceReadyData' > schemas/events/gen/resource-ready.json
+    {{cue_cmd}} export schemas/events/lifecycle.cue --out jsonschema -e '#ResourceErrorData' > schemas/events/gen/resource-error.json
+    {{cue_cmd}} export schemas/events/lifecycle.cue --out jsonschema -e '#ResourceSkippedData' > schemas/events/gen/resource-skipped.json
+    {{cue_cmd}} export schemas/events/lifecycle.cue --out jsonschema -e '#ResourceDeleteStartedData' > schemas/events/gen/resource-delete-started.json
+    {{cue_cmd}} export schemas/events/lifecycle.cue --out jsonschema -e '#ResourceDeletedData' > schemas/events/gen/resource-deleted.json
+    {{cue_cmd}} export schemas/events/lifecycle.cue --out jsonschema -e '#ResourceDeleteErrorData' > schemas/events/gen/resource-delete-error.json
+    {{cue_cmd}} export schemas/events/drift.cue --out jsonschema -e '#DriftDetectedData' > schemas/events/gen/drift-detected.json
+    {{cue_cmd}} export schemas/events/drift.cue --out jsonschema -e '#DriftCorrectedData' > schemas/events/gen/drift-corrected.json
+    {{cue_cmd}} export schemas/events/drift.cue --out jsonschema -e '#DriftExternalDeleteData' > schemas/events/gen/drift-external-delete.json
+    {{cue_cmd}} export schemas/events/policy.cue --out jsonschema -e '#PolicyPreventedDestroyData' > schemas/events/gen/policy-prevented-destroy.json
+    {{cue_cmd}} export schemas/events/policy.cue --out jsonschema -e '#ForceDeleteOverrideData' > schemas/events/gen/policy-force-delete-override.json
+    {{cue_cmd}} export schemas/events/system.cue --out jsonschema -e '#SinkRegisteredData' > schemas/events/gen/system-sink-registered.json
+    {{cue_cmd}} export schemas/events/system.cue --out jsonschema -e '#SinkRemovedData' > schemas/events/gen/system-sink-removed.json
+    {{cue_cmd}} export schemas/events/system.cue --out jsonschema -e '#SinkDeliveryFailedData' > schemas/events/gen/system-sink-delivery-failed.json
+    {{cue_cmd}} export schemas/events/system.cue --out jsonschema -e '#RetentionEventData' > schemas/events/gen/system-retention-event.json
 
 # Build Core binary only
 build-core:
