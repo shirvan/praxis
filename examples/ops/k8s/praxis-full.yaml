@@ -2,7 +2,7 @@
 #
 # These manifests deploy Praxis Core and all driver packs as independent
 # Deployments. Restate is NOT included — you must point these services at
-# an existing Restate instance (self-hosted or Restate Cloud).
+# an existing self-hosted Restate instance.
 #
 # For most deployments, the Helm chart is recommended instead:
 #
@@ -56,7 +56,7 @@ metadata:
     app.kubernetes.io/part-of: praxis
 data:
   # Restate endpoint — REQUIRED. Set this to your Restate ingress URL
-  # (self-hosted or Restate Cloud).
+  # (self-hosted).
   PRAXIS_RESTATE_ENDPOINT: "http://restate:8080"
 
   # AWS credentials / region — replace with real values or use IAM Roles for

@@ -84,6 +84,24 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/PlanResponse' }
 
+  /PraxisCommandService/ApplySavedPlan:
+    post:
+      operationId: applySavedPlan
+      summary: Verify, revalidate, and execute a signed saved plan
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ApplySavedPlanRequest' }
+      responses:
+        '200':
+          description: Deployment accepted
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/DeployResponse' }
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '409': { $ref: '#/components/responses/Conflict' }
+
   /PraxisCommandService/DeleteDeployment:
     post:
       operationId: deleteDeployment
@@ -134,6 +152,39 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/ImportResponse' }
         '404': { $ref: '#/components/responses/NotFound' }
+
+  /PraxisCommandService/ResolveResourceKey:
+    post:
+      operationId: resolveResourceKey
+      summary: Resolve a provider-native key to its verified account-scoped driver key
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ResolveResourceKeyRequest' }
+      responses:
+        '200':
+          description: Stable account-scoped driver key
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ResolveResourceKeyResponse' }
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /PraxisCommandService/DeleteResource:
+    post:
+      operationId: deleteResource
+      summary: Delete a standalone imported resource under its exclusive ownership lock
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/DeleteResourceRequest' }
+      responses:
+        '200': { description: Standalone resource deleted and ownership released }
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
 
   /PraxisCommandService/RegisterTemplate:
     post:
@@ -223,15 +274,6 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/DeploymentDetail' }
-
-  /DeploymentStateObj/{deploymentKey}/RequestCancel:
-    post:
-      operationId: cancelDeployment
-      summary: Request cooperative cancellation of a running deployment
-      parameters:
-        - { name: deploymentKey, in: path, required: true, schema: { type: string } }
-      responses:
-        '200': { description: Cancel flag set }
 
   /DeploymentIndex/global/List:
     post:
@@ -345,12 +387,16 @@ components:
         targets: { type: array, items: { type: string } }
         templatePath: { type: string, description: Original source filename for plan output }
         deploymentKey: { type: string }
+        exportExecutionPlan: { type: boolean, description: Explicitly include sensitive workflow-ready material for a saved-plan export }
 
     PlanResponse:
       type: object
       properties:
         plan: { $ref: '#/components/schemas/PlanResult' }
-        executionPlan: { type: object, description: Workflow-ready plan, savable and applicable without re-evaluation (pkg/types/execution_plan.go) }
+        executionPlan:
+          allOf:
+            - { $ref: '#/components/schemas/ExecutionPlan' }
+          description: Present only when exportExecutionPlan is true; sensitive because resolved secret values may be embedded
         rendered: { type: string, description: Evaluated template, secrets masked }
         templateHash: { type: string }
         dataSources: { type: object }
@@ -396,6 +442,81 @@ components:
         workspace: { type: string }
         targets: { type: array, items: { type: string } }
         deploymentKey: { type: string }
+        exportExecutionPlan: { type: boolean, description: Explicitly include sensitive workflow-ready material for a saved-plan export }
+
+    ApplySavedPlanRequest:
+      type: object
+      required: [savedPlan]
+      properties:
+        savedPlan: { $ref: '#/components/schemas/SavedPlan' }
+        orphanRemoved: { type: boolean }
+        maxParallelism: { type: integer, minimum: 0 }
+        maxRetries: { type: integer, minimum: 0 }
+
+    SavedPlan:
+      type: object
+      description: Signed alpha saved-plan envelope; contains sensitive workflow-ready material and is authenticated, not encrypted
+      required: [version, plan, contentHash, signature, createdAt]
+      properties:
+        version: { type: string, const: alpha }
+        plan: { $ref: '#/components/schemas/ExecutionPlan' }
+        diff: { $ref: '#/components/schemas/PlanResult' }
+        contentHash: { type: string, pattern: '^[a-f0-9]{64}$' }
+        signature: { type: string, description: HMAC-SHA256 signature generated by Praxis }
+        createdAt: { type: string, format: date-time }
+        templateHash: { type: string }
+
+    ExecutionPlan:
+      type: object
+      required: [deploymentKey, accountId, resources]
+      properties:
+        deploymentKey: { type: string }
+        account: { type: string }
+        accountId: { type: string, description: Verified 12-digit AWS account ID }
+        workspace: { type: string }
+        variables: { type: object, additionalProperties: true }
+        templatePath: { type: string }
+        targets: { type: array, items: { type: string } }
+        resources:
+          type: array
+          items: { $ref: '#/components/schemas/ExecutionPlanResource' }
+
+    ExecutionPlanResource:
+      type: object
+      required: [name, kind, account, accountId, driverService, key, spec]
+      properties:
+        name: { type: string }
+        kind: { type: string }
+        account: { type: string }
+        accountId: { type: string, description: Verified 12-digit AWS account ID }
+        driverService: { type: string, description: Must match the registered adapter for kind }
+        key: { type: string, description: Account-scoped driver key }
+        spec: { type: object, additionalProperties: true }
+        dependencies: { type: array, items: { type: string } }
+        expressions: { type: object, additionalProperties: { type: string } }
+        lifecycle: { type: object, additionalProperties: true }
+
+    ResolveResourceKeyRequest:
+      type: object
+      required: [kind, key]
+      properties:
+        kind: { type: string }
+        key: { type: string, description: Provider-native or already account-scoped key }
+        account: { type: string }
+        workspace: { type: string }
+
+    ResolveResourceKeyResponse:
+      type: object
+      required: [key]
+      properties:
+        key: { type: string, description: '<verified-account-id>~<provider-key>' }
+
+    DeleteResourceRequest:
+      type: object
+      required: [kind, key]
+      properties:
+        kind: { type: string }
+        key: { type: string, description: Account-scoped key of a standalone import }
 
     DeleteDeploymentRequest:
       type: object
@@ -432,13 +553,14 @@ components:
 
     DeploymentStatus:
       type: string
-      enum: [Pending, Running, Complete, Failed, Cancelled, Deleting, Deleted]
+      enum: [Pending, AwaitingApproval, Running, Complete, Failed, Cancelled, Deleting, Deleted]
 
     DeploymentDetail:
       type: object
       description: Full shape in pkg/types/deployment.go
       properties:
         key: { type: string }
+        generation: { type: integer, format: int64 }
         status: { $ref: '#/components/schemas/DeploymentStatus' }
         workspace: { type: string }
         templatePath: { type: string }
@@ -495,6 +617,7 @@ components:
       properties:
         name: { type: string }
         type: { type: string, enum: [webhook, restate_rpc] }
+        generation: { type: integer, format: int64, readOnly: true, description: Durable registration generation used to cancel queued work after removal and recreation }
         url: { type: string, description: Required for webhook sinks }
         target: { type: string, description: Restate service name (restate_rpc) }
         handler: { type: string, description: Restate handler name (restate_rpc) }
@@ -506,7 +629,10 @@ components:
             severities: { type: array, items: { type: string } }
             workspaces: { type: array, items: { type: string } }
             deployments: { type: array, items: { type: string } }
-        headers: { type: object, additionalProperties: { type: string } }
+        headers:
+          type: object
+          description: Header values are accepted on write; plaintext values are redacted on Get/List responses, while SSM references remain visible
+          additionalProperties: { type: string }
         retry:
           type: object
           properties:

@@ -58,9 +58,15 @@
 
 ## K
 
-**Key** — Natural identifier for a resource Virtual Object. Format depends on scope: Global (`name`), Region (`region~name`), Custom (`vpcId~groupName`). See [DRIVERS.md](DRIVERS.md).
+**Key** — Account-scoped natural identifier for a resource Virtual Object. All
+driver keys begin with the verified 12-digit AWS account ID; the remaining
+format depends on scope: Global (`accountId~name`), Region
+(`accountId~region~name`), or Custom (`accountId~vpcId~groupName`). See
+[DRIVERS.md](DRIVERS.md).
 
-**KeyScope** — Determines how a resource key is constructed. Three scopes: `Global` (name only), `Region` (region~name), `Custom` (resource-specific compound key). See [DRIVERS.md](DRIVERS.md).
+**KeyScope** — Determines how the provider-native portion of a resource key is
+constructed. Core prefixes every scope with the stable AWS account ID. See
+[DRIVERS.md](DRIVERS.md).
 
 ## L
 
@@ -98,7 +104,7 @@
 
 ## S
 
-**Sink** — External notification destination. Types: `webhook` (HTTP POST with CloudEvent JSON body) and `restate_rpc` (Restate service-to-service send — the extension hook for custom consumers). Filtered by event type/category/severity/workspace/deployment. See [EVENTS.md](EVENTS.md).
+**Sink** — External notification destination. Types: `webhook` (HTTP POST with CloudEvent JSON body) and `restate_rpc` (acknowledged Restate service-to-service delivery — the extension hook for custom consumers). Filtered by event type/category/severity/workspace/deployment. See [EVENTS.md](EVENTS.md).
 
 **SSM** — AWS Systems Manager Parameter Store. Used for secret resolution via `ssm:///path/to/param?sensitive=true` URIs in templates. Batch-resolved during compilation. See [TEMPLATES.md](TEMPLATES.md).
 

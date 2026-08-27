@@ -26,9 +26,15 @@ Praxis services using three URL shapes:
   error-code tokens (`VALIDATION_ERROR`, `NOT_FOUND`, `CONFLICT`, `TEMPLATE_INVALID`,
   `GRAPH_INVALID`, `PROVISION_FAILED`, `DELETE_FAILED`, `INTERNAL_ERROR`, `AUTH_*`)
   defined in `pkg/types/errorcode.go`.
+- Handler discovery includes internal services, but production bindings mark
+  raw workflow starts, credential-bearing auth calls, state snapshots, index
+  mutations, event appends, ownership changes, and drift reports
+  **ingress-private**. Use the command service and the public read endpoints
+  documented here; private handlers are callable only service-to-service.
 
-The Go types referenced below all live in [`pkg/types/contract.go`](../pkg/types/contract.go)
-— that file is the source of truth for request/response shapes.
+The Go types referenced below live in [`pkg/types/contract.go`](../pkg/types/contract.go)
+and [`pkg/types/execution_plan.go`](../pkg/types/execution_plan.go); those files
+are the source of truth for request/response shapes.
 
 ## Command Service (`PraxisCommandService`)
 
@@ -40,7 +46,9 @@ The front door for all write operations. `POST /PraxisCommandService/{Handler}`:
 | `Plan` | `PlanRequest` → `PlanResponse` | Dry-run: evaluate + per-field diffs, no changes dispatched |
 | `Deploy` | `DeployRequest` → `DeployResponse` | Deploy a **registered** template by name (production path) |
 | `PlanDeploy` | `PlanDeployRequest` → `PlanDeployResponse` | Dry-run for a registered template |
-| `ApplySavedPlan` | `ApplySavedPlanRequest` → `DeployResponse` | Execute a previously saved execution plan without re-evaluating |
+| `ApplySavedPlan` | `ApplySavedPlanRequest` → `DeployResponse` | Verify and execute a signed saved plan without re-evaluating |
+| `ResolveResourceKey` | `ResolveResourceKeyRequest` → `ResolveResourceKeyResponse` | Resolve a provider key to its verified account-scoped driver key |
+| `DeleteResource` | `DeleteResourceRequest` → — | Delete a standalone import while holding its ownership lock |
 | `DeleteDeployment` | `DeleteDeploymentRequest` → `DeleteDeploymentResponse` | Async teardown in reverse dependency order |
 | `RollbackDeployment` | `DeleteDeploymentRequest` → `DeleteDeploymentResponse` | Delete only resources proven ready by the event store |
 | `Import` | `ImportRequest` → `ImportResponse` | Adopt an existing cloud resource |
@@ -56,6 +64,18 @@ The front door for all write operations. `POST /PraxisCommandService/{Handler}`:
 
 Apply/Deploy/Delete are **asynchronous**: the response confirms acceptance and
 returns a `deploymentKey`; poll `DeploymentStateObj/{key}/GetDetail` for progress.
+
+Ordinary `Plan` and `PlanDeploy` responses deliberately omit `executionPlan`.
+Set `exportExecutionPlan: true` only when creating a saved-plan artifact. That
+field is workflow-ready and can contain values resolved from SSM; unlike the
+masked `rendered` field, it is sensitive.
+
+`ApplySavedPlan` accepts the complete `SavedPlan` envelope, not a bare execution
+plan. Core verifies the HMAC signature and content hash, enforces the configured
+maximum age, then revalidates the version, graph, resource kinds, driver
+bindings, account IDs, account-scoped keys, lifecycle policy, template digest,
+and workspace/account constraints before changing durable state. Saved-plan
+support is disabled unless `PRAXIS_PLAN_SIGNING_KEY` is configured.
 
 ### Example: deploy and poll
 
@@ -110,7 +130,6 @@ curl -s -X POST http://localhost:8080/PraxisCommandService/RollbackTo \
 | Endpoint | Request → Response | Purpose |
 |----------|--------------------|---------|
 | `POST /DeploymentStateObj/{key}/GetDetail` | — → `DeploymentDetail` | Full deployment status, per-resource states, outputs, errors |
-| `POST /DeploymentStateObj/{key}/RequestCancel` | — → — | Cooperative cancel of a running deployment |
 | `POST /DeploymentIndex/global/List` | `ListFilter` → `[]DeploymentSummary` | All deployments (optional workspace filter) |
 | `POST /ResourceIndex/global/Query` | `{kind, workspace}` → entries | Cross-deployment resource listing by Kind |
 | `POST /DeploymentEventStore/{key}/ListSince` | `int64` → `[]SequencedCloudEvent` | Event stream cursor read (`0` = everything) |
@@ -125,14 +144,31 @@ Each resource kind is a Virtual Object service named after the kind
 (`S3Bucket`, `VPC`, `SecurityGroup`, …) keyed by the resource key
 (key shapes are documented in [DRIVERS.md](DRIVERS.md)):
 
+Driver keys are account-scoped: `<verified-account-id>~<provider-key>`. Clients
+that begin with a provider-native key can call
+`POST /PraxisCommandService/ResolveResourceKey` with
+`{"kind":"S3Bucket","key":"my-bucket","account":"prod"}`. The CLI performs
+this resolution for direct `get`, `observe`, `reconcile`, and `delete` resource
+commands. Passing an already account-scoped key is idempotent.
+
 | Endpoint | Purpose |
 |----------|---------|
 | `POST /{Kind}/{key}/GetStatus` | Resource status + last error |
 | `POST /{Kind}/{key}/GetOutputs` | Resource outputs (ARN, IDs, …) |
 | `POST /{Kind}/{key}/Reconcile` | Trigger an immediate drift check |
 
-Provision/Delete/Import on drivers are normally dispatched by the orchestrator —
-prefer the command service for writes.
+Production driver `Delete` handlers are ingress-private. Use
+`PraxisCommandService/DeleteResource` for a generation-zero standalone import;
+it refuses deployment-owned resources and holds the exclusive ownership lock
+until the driver finishes. Remove deployment-owned resources through a template
+update or deployment deletion so lifecycle policy, state, and indexes remain
+consistent. Provision and Import are likewise normally dispatched through the
+command service/orchestrator.
+
+Cross-deployment `praxis state mv` operations run through `StateMoveWorkflow`
+with a deterministic workflow ID bound to the inspected source generation.
+Clients should use the CLI unless they also implement the inspect, deterministic
+ID, and attach-on-ambiguous-response protocol.
 
 ## Workspaces, Sinks, Retention
 

@@ -35,6 +35,8 @@ internal/
       handlers_apply.go        # Apply handler
       handlers_plan.go         # Plan handler
       handlers_plan_deploy.go  # PlanDeploy handler (registered templates)
+      handlers_saved_plan.go   # Apply a signed saved-plan envelope
+      saved_plan_validation.go # Full server-boundary revalidation
       plan_diff.go             # Shared plan diff logic (live output collection, expression hydration, key resolution)
       handlers_resource.go     # Delete + Import handlers
       handlers_template.go     # Template registry handlers
@@ -55,10 +57,13 @@ internal/
       event_bus.go             # EventBus Virtual Object (CloudEvents fan-out)
       event_store.go           # DeploymentEventStore Virtual Object
       notification_sinks.go    # SinkRouter + NotificationSinkConfig
+      webhook_transport.go     # Redirect/DNS/IP guarded webhook transport
+      state_move_workflow.go   # Durable cross-deployment state transfer
+      plan_validation.go       # Workflow execution-contract validation
       hydrator.go              # Dispatch-time expression hydration
     provider/                  # Driver adapter registry
       registry.go              # Kind → service name mapping, Adapter interface (incl. Lookup)
-      keys.go                  # Canonical resource key generation
+      keys.go                  # Provider key generation + AWS account scoping
       lookup_helpers.go        # Shared lookup utilities (tag merging, error classification)
       s3_adapter.go            # S3 adapter
       sg_adapter.go            # SG adapter
@@ -697,7 +702,10 @@ flowchart TD
 ```
 
 1. Create `internal/drivers/<kind>/` with types, AWS wrapper, drift detection, resource operations, and a generic kernel descriptor
-2. Add the driver to the appropriate domain pack entry point through `genericbinding.Reflect`. This enforces the generic-driver contract and applies the bounded retry policy (50 attempts, exponential backoff, pause on exhaustion).
+2. Add the driver to the appropriate domain pack entry point through
+   `genericbinding.Reflect`. This enforces the generic-driver contract, makes
+   Provision/Import/Delete/ClearState ingress-private, and applies the bounded
+   retry policy (50 attempts, exponential backoff, pause on exhaustion).
 3. Create CUE schema in `schemas/aws/<service>/<kind>.cue`
 4. Add provider adapter in `internal/core/provider/` (adapter + registry entry + key scope)
 5. Update `docker-compose.yaml` registration if the driver pack is new

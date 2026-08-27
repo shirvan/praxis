@@ -389,7 +389,7 @@ graph TD
 
 **Driver Packs** are five containers, each hosting related AWS resource drivers as Virtual Objects. Each driver implements the eight-handler contract (Provision, Import, Delete, Reconcile, ClearState, GetStatus, GetOutputs, GetInputs), stores state in Restate's K/V store, and handles AWS API rate limiting. Drivers have zero knowledge of each other.
 
-**Eventing** is a CloudEvents event bus for deployment lifecycle events, hosted inside Praxis Core. It fans out to per-deployment event stores and registered notification sinks (`webhook` HTTP POST or `restate_rpc` service-to-service send). The orchestrator fires events and forgets about them. If a sink is unavailable, deployments keep going.
+**Eventing** is a CloudEvents event bus for deployment lifecycle events, hosted inside Praxis Core. It fans out to per-deployment event stores and durable per-sink outboxes (`webhook` HTTP POST or acknowledged `restate_rpc` delivery). The orchestrator waits only for durable enqueue, so an unavailable sink does not block deployments.
 
 **CLI** is a standalone Go binary (Cobra) that talks directly to Restate's ingress HTTP API. No dedicated API server. Write commands route to the Command Service; read commands query Virtual Objects directly. Every command supports `-o json` and stable exit codes, which makes the CLI (alongside the HTTP API, see [API.md](API.md)) the integration surface for scripts and AI agent harnesses.
 

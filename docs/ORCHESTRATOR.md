@@ -18,16 +18,25 @@ The orchestrator is built on three Restate primitives:
 
 ## Restate Services
 
-The orchestrator consists of five Restate services, all hosted in the `praxis-core` container:
+The primary orchestration services are hosted in the `praxis-core` container:
 
 | Service | Type | Key | Purpose |
 |---------|------|-----|---------|
 | `DeploymentWorkflow` | Workflow | `<deploymentKey>-gen-<N>` | Apply/re-apply execution |
 | `DeploymentDeleteWorkflow` | Workflow | `<deploymentKey>-delete-<N>` | Delete execution |
+| `StateMoveWorkflow` | Workflow | deterministic hash of the move request | Durable cross-deployment state transfer |
 | `DeploymentStateObj` | Virtual Object | `<deploymentKey>` | Durable lifecycle record |
 | `DeploymentIndex` | Virtual Object | `"global"` (fixed) | Listing index for all deployments |
 | `ResourceIndex` | Virtual Object | `"global"` (fixed) | Listing index for resources by Kind |
-| `DeploymentEvents` | Virtual Object | `<deploymentKey>` | Append-only event stream |
+| `ResourceEventOwner` | Virtual Object | resource identity | Exclusive ownership claim |
+| `DeploymentEventStore` | Virtual Object | `<deploymentKey>` | Chunked append-only event stream |
+
+Production bindings keep `Run` on apply/delete/rollback workflows
+ingress-private. Their inputs are executable plans or destructive requests and
+must originate at `PraxisCommandService`, after validation, policy, account,
+ownership, and lifecycle checks. `StateMoveWorkflow` remains public because the
+CLI binds its deterministic ID to an inspected source generation and the
+workflow revalidates both deployment states and ownership before mutation.
 
 ```mermaid
 graph LR
@@ -83,7 +92,7 @@ type DeploymentPlan struct {
 type PlanResource struct {
     Name           string              // template-local name (e.g., "bucket", "sg")
     Kind           string              // resource type (e.g., "S3Bucket")
-    Key            string              // canonical Restate object key
+    Key            string              // account-scoped Restate object key
     Spec           json.RawMessage     // rendered JSON, may have unresolved expressions
     Dependencies   []string            // template-local names this depends on
     Expressions    map[string]string   // JSON path → expression for dispatch-time hydration
@@ -300,15 +309,18 @@ type DeploymentState struct {
 
 ### DeploymentState Handlers
 
-| Handler | Context | Purpose |
-|---------|---------|---------|
-| `InitDeployment` | Exclusive | Create or re-initialize for a new apply generation |
-| `SetStatus` | Exclusive | Update deployment-wide status |
-| `UpdateResource` | Exclusive | Update one resource's status and outputs |
-| `Finalize` | Exclusive | Set terminal status and error |
-| `GetState` | Shared | Return full state (used by CLI `get`) |
-| `GetDetail` | Shared | Return deployment detail view |
-| `IsCancelled` | Shared | Check cancellation flag |
+| Handler | Context | Ingress | Purpose |
+|---------|---------|---------|---------|
+| `InitDeployment` | Exclusive | Private | Create or re-initialize for a new apply generation |
+| `SetStatus` | Exclusive | Private | Update deployment-wide status |
+| `UpdateResource` | Exclusive | Private | Update one resource's status and outputs |
+| `Finalize` | Exclusive | Private | Set terminal status and error |
+| `MoveResource` | Exclusive | Public | Rename a resource within one terminal deployment |
+| `TransferResource` | Exclusive | Private | Source half/coordinator of a cross-deployment move |
+| `AddTransferredResource` | Exclusive | Private | Atomically accept state, outputs, and ownership at the destination |
+| `GetState` | Shared | Private | Return full internal state, including executable specs |
+| `GetDetail` | Shared | Public | Return the projected deployment detail view |
+| `IsCancelled` | Shared | Private | Check cancellation flag for workflows |
 
 ---
 
@@ -350,7 +362,45 @@ The index is updated at these lifecycle points:
 - **Terminal state** (apply workflow): Error/Skipped resources synced
 - **Resource Deleted** (delete/rollback workflows): entry removed
 - **Full deployment deletion**: batch removal via RemoveByDeployment
-- **State mv** (MoveResource/RemoveResource/AddResource): entries updated
+- **State mv** (durable `StateMoveWorkflow`): entries updated only as each
+  destination/source state transition commits
+
+## Resource Identity and Exclusive Ownership
+
+A driver's natural provider key is prefixed with the verified AWS account ID,
+producing `<account-id>~<provider-key>`. Ownership then uses a collision-free
+identity derived from both the resource kind and that account-scoped key. This
+keeps same-named resources in different accounts independent and prevents two
+deployments in one account from silently managing the same AWS object.
+
+`InitDeployment` claims every resource identity before publishing the new
+generation. Claims are deterministic, and a partial conflict rolls back claims
+already acquired by that submission. Re-apply refreshes the same logical
+owner, while a standalone import (generation zero) can be promoted into its
+first managed deployment. A competing deployment receives a terminal 409.
+
+Explicit rename and cross-deployment move operations transfer the claim.
+Successful full deletion and explicit orphaning release it conditionally; the
+expected owner must still match so stale work cannot clear a newer claim.
+Standalone import and delete operations also execute while holding the same
+ownership-object lock, closing the check-to-driver-dispatch race. Ownership
+mutations and drift reports are ingress-private in production.
+
+## Durable State Move
+
+An in-deployment rename is serialized directly by that deployment's state
+object. A cross-deployment move runs as a `StateMoveWorkflow` whose ID is a
+deterministic hash of the full request and inspected source generation. If the
+CLI loses the response, it attaches to that same workflow instead of starting
+a second transaction.
+
+The workflow locks the source state object and asks the destination to validate
+and accept the resource. The destination atomically transfers the exclusive
+ownership claim and stores resource state plus outputs before the source record
+is detached. Destination conflicts therefore leave the source intact. Both
+deployments must be terminal, the source generation must still match, and
+cross-deployment dependencies are cleared because they cannot remain valid
+across state boundaries.
 
 ---
 

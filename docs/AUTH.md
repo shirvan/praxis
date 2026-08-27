@@ -16,7 +16,16 @@ These two services are co-dependent: the Auth Service provides the runtime regis
 
 ## Security Model: The Ingress Is the Trust Boundary
 
-**Anyone who can reach the Restate ingress can read and configure AWS credentials.** Praxis services are invoked through the Restate ingress (port 8080 by default), which performs no authentication or authorization of its own. That includes `AuthService/<alias>/GetCredentials`, which returns plaintext credentials (`accessKeyId`, `secretAccessKey`, session token) to any caller, and `AuthService/<alias>/Configure`, which accepts new credential configuration from any caller. This is by design — drivers and Core resolve credentials over the same RPC path — but it means network access to the ingress must be treated as equivalent to full access to every registered AWS account.
+Cached AWS credentials are not a public API. The production binding marks
+`AuthService/<alias>/GetCredentials` and `RefreshCredentials` ingress-private;
+only registered Praxis services can receive their plaintext responses.
+
+The ingress is still a privileged control-plane boundary. It exposes account
+configuration and deployment commands and does not add end-user authorization
+on its own. Anyone who can reach it can attempt infrastructure operations or
+replace configuration for an as-yet-unbound alias, so untrusted access remains
+equivalent to administrative access to Praxis even though credentials cannot be
+read back.
 
 The shipped defaults keep the ingress private:
 
@@ -24,14 +33,14 @@ The shipped defaults keep the ingress private:
 |---|---|---|
 | Docker Compose | Ports bound to `127.0.0.1` | Local machine only |
 | Helm chart | `ClusterIP` services | Cluster-internal only |
-| Restate Cloud | API-key-authenticated ingress | Authenticated |
+| Managed Restate | Not supported by Praxis alpha | — |
 
 Operators must preserve that posture:
 
 - **Never expose the ingress (8080) or the Restate admin port (9070) to untrusted networks.** No public LoadBalancer/NodePort services, no unauthenticated reverse proxies, no port-forwards left open. The admin port is equally sensitive: it can register attacker-controlled service endpoints.
 - **Restrict reachability inside shared networks.** In Kubernetes, apply a NetworkPolicy that limits ingress traffic to the namespaces/pods that legitimately call Praxis (CI runners, operator tooling). On VMs, use security groups or host firewalls scoped to known callers.
-- **If remote access is required, put an authenticating layer in front** — an mTLS or OIDC reverse proxy, a VPN, or SSH tunneling — or use [Restate Cloud](https://restate.dev/cloud/), whose ingress requires API keys. Terminate TLS at that layer; the ingress itself speaks plain HTTP.
-- **Prefer the `role` credential source over `static` for real AWS accounts.** Assumed-role sessions expire (15 minutes – 12 hours), so a leaked `GetCredentials` response has a bounded lifetime; static keys do not expire.
+- **If remote access is required, put an authenticating layer in front** — an mTLS or OIDC reverse proxy, a VPN, or SSH tunneling. Terminate TLS at that layer; the ingress itself speaks plain HTTP.
+- **Prefer the `role` credential source over `static` for real AWS accounts.** Assumed-role sessions expire (15 minutes – 12 hours), reducing exposure if service credentials are compromised; static keys do not expire.
 - **Scope the deploy role tightly.** The IAM role Praxis assumes should carry only the permissions the registered drivers need, with an `ExternalId` set.
 
 See the [Operator Guide](OPERATORS.md#network-exposure) for deployment-specific configuration.
@@ -44,12 +53,12 @@ See the [Operator Guide](OPERATORS.md#network-exposure) for deployment-specific 
 
 The Auth Service is a Restate Virtual Object keyed by account-alias. It is registered in [cmd/praxis-core/main.go](../cmd/praxis-core/main.go) and bound to the Core runtime. The virtual object name is `AuthService`.
 
-| Handler | Context | Purpose |
-|---|---|---|
-| `GetCredentials` | `ObjectContext` (exclusive) | Return cached or fresh AWS credentials |
-| `RefreshCredentials` | `ObjectContext` (exclusive) | Force-refresh credentials (ignore cache) |
-| `GetStatus` | `ObjectSharedContext` (shared) | Return credential status (valid, expiry, source) |
-| `Configure` | `ObjectContext` (exclusive) | Update account configuration at runtime |
+| Handler | Context | Ingress | Purpose |
+|---|---|---|---|
+| `GetCredentials` | `ObjectContext` (exclusive) | Private | Return cached or fresh AWS credentials to Praxis services |
+| `RefreshCredentials` | `ObjectContext` (exclusive) | Private | Force-refresh credentials (ignore cache) |
+| `GetStatus` | `ObjectSharedContext` (shared) | Public | Return credential status (valid, expiry, source) |
+| `Configure` | `ObjectContext` (exclusive) | Public | Update account configuration at runtime |
 
 ### Why a Virtual Object
 
@@ -75,6 +84,7 @@ All Auth Service state is stored per Virtual Object key under the Restate K/V ke
 // internal/core/authservice/types.go
 type AuthState struct {
     Config           AccountConfig     `json:"config"`
+    AccountID        string            `json:"accountId,omitempty"`
     CachedCredential *CachedCredential `json:"cachedCredential,omitempty"`
     LastRefresh      string            `json:"lastRefresh,omitempty"`
     RefreshScheduled bool              `json:"refreshScheduled"`
@@ -102,15 +112,18 @@ flowchart TD
     D -->|No| F["resolveCredentials
     (branch by source)"]
     F --> G{"Source?"}
-    G -->|static| H["Store AccessKeyID/SecretAccessKey
-    in CachedCredential"]
+    G -->|static| H["Validate with STS GetCallerIdentity
+    → cache credentials + account ID"]
     G -->|role| I["STS AssumeRole (restate.Run)
     → cache + schedule refresh"]
-    G -->|default| J["GetCallerIdentity (restate.Run)
-    → store marker credential"]
-    H --> K["Write state + return response"]
-    I --> K
-    J --> K
+    G -->|default| J["STS GetCallerIdentity (restate.Run)
+    → cache account ID + marker"]
+    H --> BIND{"Resolved account ID matches
+    immutable alias binding?"}
+    I --> BIND
+    J --> BIND
+    BIND -->|Yes / first use| K["Write state + return response"]
+    BIND -->|No| X["409 conflict; discard credentials"]
 ```
 
 Key properties:
@@ -118,6 +131,10 @@ Key properties:
 - **Cache-first** — if a valid cached credential exists (non-nil, >5 min until expiry), it is returned immediately without any AWS API call.
 - **Crash-safe** — STS calls are wrapped in `restate.Run()`, journaled by Restate. On replay, completed calls return their journaled result.
 - **Proactive refresh** — for `role` sources, a durable timer schedules `RefreshCredentials` 10 minutes before session expiry.
+- **Stable identity** — the first successful resolution permanently binds the
+  alias to the verified 12-digit AWS account ID. Later credential changes must
+  resolve to the same account or fail with `409`; configure a new alias to move
+  to another account.
 
 ### RefreshCredentials
 
@@ -125,11 +142,11 @@ Force-refreshes credentials ignoring the cache. Clears the `RefreshScheduled` fl
 
 ### GetStatus
 
-A shared (read-only) handler that returns credential health without triggering a refresh. Returns `CredentialStatus` with the account alias, credential source, region, validity, expiry, last refresh timestamp, and any error message.
+A shared (read-only) handler that returns credential health without triggering a refresh. Returns `CredentialStatus` with the account alias, bound AWS account ID, credential source, region, validity, expiry, last refresh timestamp, and any error message.
 
 ### Configure
 
-Updates the account configuration at runtime. Validates the incoming config (alias format, credential source, required fields, session duration bounds), stores it in state, and clears the credential cache to force a fresh resolution on the next `GetCredentials` call.
+Updates the account configuration at runtime. Validates the incoming config (alias format, credential source, required fields, session duration bounds), stores it in state, and clears the credential cache to force a fresh resolution on the next `GetCredentials` call. It deliberately preserves the established `AccountID`; a configuration that resolves to another AWS account is rejected on use.
 
 ### Proactive Refresh
 
@@ -272,6 +289,24 @@ flowchart TD
 | 4 | `PRAXIS_ACCOUNT` env var | Per-environment | `export PRAXIS_ACCOUNT=staging` |
 | 5 (lowest) | Hardcoded `"default"` | Global fallback | Always available |
 
+### Resource Identity and Ownership
+
+Aliases are selection conveniences, not durable identities. Before planning,
+Core resolves every deployment or resource-level alias to its verified AWS
+account ID. The driver key is then:
+
+```text
+<12-digit-account-id>~<provider-native-key>
+```
+
+For example, an EC2 instance becomes
+`123456789012~us-east-1~web-server`. Resource-level `spec.account` takes
+precedence over the deployment account and is preserved by every adapter.
+Core rejects duplicate `(kind, account ID, provider key)` identities within a
+plan and atomically claims each identity for one deployment/resource name
+before provisioning or import. Claims are released only after confirmed
+delete/orphan operations or transferred by the durable state-move workflow.
+
 ---
 
 ## Auth Client
@@ -282,6 +317,7 @@ Drivers and Core components consume credentials through the `AuthClient` interfa
 // internal/core/authservice/client.go
 type AuthClient interface {
     GetCredentials(ctx restate.Context, accountAlias string) (aws.Config, error)
+    GetAccountIdentity(ctx restate.Context, accountAlias string) (AccountIdentity, error)
 }
 ```
 
@@ -337,9 +373,9 @@ bootstrap := authservice.LoadBootstrapFromEnv()
 authClient := authservice.NewAuthClient()
 rp := config.DefaultRetryPolicy()
 srv := server.NewRestate().
-    Bind(restate.Reflect(authservice.NewAuthService(bootstrap), rp)).
+    Bind(authservice.Definition(authservice.NewAuthService(bootstrap), rp)).
     Bind(restate.Reflect(workspace.WorkspaceService{}, rp)).
-    Bind(restate.Reflect(workspace.WorkspaceIndex{}, rp)).
+    Bind(workspace.IndexDefinition(rp)).
     Bind(restate.Reflect(command.NewPraxisCommandService(cfg, authClient, providers), rp)).
     // ...
 ```

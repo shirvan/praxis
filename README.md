@@ -20,8 +20,8 @@ validated [CUE](https://cuelang.org/) templates; Praxis provisions them in
 dependency order, then keeps checking: every resource is re-compared against
 reality on a five-minute interval, drift is corrected (or just reported —
 your choice per resource), and every change lands in an audit event stream.
-The whole stack runs from Docker Compose on a laptop, on Kubernetes, or on
-Restate Cloud.
+The whole stack runs from Docker Compose on a laptop or as a self-hosted
+deployment with Restate.
 
 ```bash
 # Declare a bucket in a CUE template (typed, validated, with defaults)
@@ -130,7 +130,8 @@ None of them let you declare infrastructure, have it continuously converged, and
 
 ## Get Started
 
-Praxis runs anywhere Restate runs — a single Docker Compose stack on your laptop, a Kubernetes cluster, or fully managed on Restate Cloud. Pick the path that fits your situation.
+Praxis alpha supports a self-hosted Restate runtime, from the single Docker
+Compose stack on a laptop through a centralized deployment.
 
 ### Try Praxis alpha locally
 
@@ -183,20 +184,13 @@ the [developer guide](docs/DEVELOPERS.md).
 ### Centralized Deployment (Kubernetes)
 
 For team environments, deploy Praxis on Kubernetes with the Helm chart attached
-to the same GitHub alpha release. The chart deploys all Praxis components and
-optionally bundles Restate, or points to an external Restate environment.
+to the same GitHub alpha release. The chart deploys all Praxis components with
+the bundled Restate runtime.
 
 ```bash
 # Deploy with bundled Restate
 helm install praxis https://github.com/shirvan/praxis/releases/download/alpha/praxis-alpha-chart.tgz \
   --namespace praxis-system --create-namespace
-
-# Or deploy against Restate Cloud (no bundled Restate)
-helm install praxis https://github.com/shirvan/praxis/releases/download/alpha/praxis-alpha-chart.tgz \
-  --namespace praxis-system --create-namespace \
-  --set restate.enabled=false \
-  --set restate.external.ingressUrl=https://<env>.dev.restate.cloud:8080 \
-  --set restate.external.adminUrl=https://<env>.dev.restate.cloud:9070
 
 # Wait for readiness
 kubectl -n praxis-system wait --for=condition=ready pod \
@@ -217,7 +211,10 @@ Restate is built for production workloads:
 
 - **State & log backups** — Self-hosted Restate stores its log and state snapshots in S3 (or S3-compatible storage) for durable backup and recovery.
 - **High availability** — Multi-node Restate clusters with replicated log storage for fault tolerance.
-- **Restate Cloud** — Fully managed HA with zero infrastructure overhead.
+
+Managed Restate is not a supported Praxis alpha deployment mode. It requires
+an authenticated, externally reachable callback path that this release does
+not ship.
 
 See the [Operator Guide](docs/OPERATORS.md) for Praxis-specific deployment, configuration, and monitoring details. See the [Restate documentation](https://docs.restate.dev/category/restate-server) for Restate server configuration, HA setup, and backup strategies.
 

@@ -40,6 +40,7 @@ praxis <VERB> [<RESOURCE>] [flags]
 | `PRAXIS_ACCOUNT`          | Default AWS account for deploy/plan/import | —                       |
 | `PRAXIS_WORKSPACE`        | Active workspace override                  | from `~/.praxis/config` |
 | `PRAXIS_OUTPUT`           | Default output format (`table` or `json`)  | `table`                 |
+| `PRAXIS_PLAN_SIGNING_KEY` | HMAC key for saved-plan export/apply (32+ bytes; must match Core) | — |
 
 ## Quick Reference
 
@@ -146,6 +147,11 @@ praxis deploy [<template-name-or-file.cue>] [flags]
 | `--poll-interval` | 2s      | Polling interval when `--wait` is set              |
 | `--timeout`       | 5m      | Maximum wait time (0 for no limit)                 |
 
+For alpha, `--target` can create a new partial deployment but cannot re-apply
+an existing deployment key: doing so would otherwise discard the untargeted
+resources from durable state. Use a distinct `--key` or submit the full
+template when updating an existing deployment.
+
 **Examples:**
 
 ```bash
@@ -200,7 +206,14 @@ Without `--wait`, the command returns immediately with the deployment key and st
 
 The `--dry-run` flag runs the full evaluation pipeline but does not submit a workflow — it shows a plan diff of what would change, identical to `praxis plan` output.
 
-The `--plan` flag skips template evaluation and applies a saved plan created by `praxis plan --out`. Praxis verifies the plan content hash, optional HMAC signature, and plan age before applying it. If the source template has changed since the plan was created, the CLI emits a warning so operators can decide whether to regenerate the plan.
+The `--plan` flag submits the complete envelope created by `praxis plan --out`.
+Both CLI and Core require the same `PRAXIS_PLAN_SIGNING_KEY` (at least 32
+bytes). Core verifies the HMAC, content and template hashes, creation time,
+account and target bindings, current template source, current CUE policies,
+resource schemas, canonical keys, dependency graph, and lifecycle rules before
+creating deployment state. The server's `PRAXIS_SAVED_PLAN_MAX_AGE` is the
+authoritative replay window; the CLI's `--max-plan-age` is an additional local
+check.
 
 When the plan detects immutable field changes (e.g., VPC CIDR block), it shows a note with `--replace` and `--allow-replace` hints. `--replace` targets specific resources for destroy-then-recreate; `--allow-replace` does so automatically for any resource that fails with a 409 immutable-field conflict during provisioning. Resources with `lifecycle.preventDestroy` are still protected.
 
@@ -294,7 +307,13 @@ The plan also resolves expression-bearing resource keys for display. For example
 
 When a referenced resource has not been provisioned yet (first deploy), expression-bearing resources are shown as `create`. The `--key` flag can optionally specify a deployment whose prior outputs are used as a fallback seed; when omitted, the deployment key is auto-derived from the template.
 
-When `--out` is set, the CLI writes a saved plan file containing the execution plan, diff, content hash, creation time, and template hash. If `PRAXIS_PLAN_SIGNING_KEY` is set, the saved plan also includes an HMAC signature; otherwise the CLI warns that the plan is unsigned.
+Ordinary plan responses contain the masked diff but omit the executable plan,
+including in JSON mode. When `--out` is set, the CLI explicitly requests the
+workflow-ready plan, signs the complete envelope with
+`PRAXIS_PLAN_SIGNING_KEY`, and writes it with mode `0600`. Export fails if the
+key is absent or shorter than 32 bytes. The executable plan can contain
+resolved sensitive values, so the file must be handled as a secret; its HMAC
+provides authenticity, not encryption.
 
 **Field-level deletions:**
 
@@ -582,6 +601,7 @@ Supported kinds: `Deployment`, `workspace`, `template`, `sink`, or any cloud res
 | `--timeout`    | 5m      | Maximum wait time (0 for no limit)        |
 | `--rollback`   | false   | Delete only resources for a failed/cancelled deployment |
 | `--force`      | false   | Override `lifecycle.preventDestroy` protection on resources |
+| `--account`    | env/default | AWS account used to scope a standalone resource key |
 
 **Examples:**
 
@@ -607,12 +627,21 @@ praxis delete template/legacy-stack
 # Delete a notification sink
 praxis delete sink/old-webhook
 
-# Delete an individual cloud resource
+# Delete a standalone imported cloud resource
 praxis delete S3Bucket/my-bucket --yes
 praxis delete EC2Instance/us-east-1~web-server -y
 ```
 
-Without `--yes`, the command prompts for confirmation before proceeding. Deletion is asynchronous — use `--wait` to block until all resources have been removed!
+Without `--yes`, the command prompts for confirmation before proceeding.
+Deployment deletion is asynchronous — use `--wait` to block until all
+resources have been removed.
+
+Direct resource deletion is limited to standalone imports. Core scopes the key
+to the verified AWS account, holds its exclusive ownership object for the
+entire driver deletion, and releases the claim only after success. A resource
+owned by a deployment is rejected; remove it from that deployment's template
+or delete the deployment so state, indexes, dependencies, and lifecycle rules
+remain consistent.
 
 Resources with `lifecycle.preventDestroy: true` cannot be deleted by default. The delete workflow fails with a terminal error identifying the protected resource. To proceed, either update the template to remove or disable `preventDestroy`, re-deploy, then retry the delete — or use `--force` to override the protection (an audit event is emitted for each overridden resource).
 
@@ -977,7 +1006,9 @@ When replacing the full policy with `--file`, the JSON shape is:
 
 ## move
 
-Rename a resource within a deployment or move it to another deployment. Only the deployment state mapping is updated — no cloud resources are created, modified, or deleted.
+Rename a resource within a deployment or move it to another deployment. Only
+Praxis state and the exclusive ownership claim change — no AWS resource is
+created, modified, or deleted.
 
 ```bash
 praxis move <source> <destination>
@@ -996,6 +1027,13 @@ Destination can be:
 praxis move Deployment/web-app/myBucket newBucketName
 praxis move Deployment/web-app/myBucket Deployment/data-stack/dataBucket
 ```
+
+A cross-deployment move runs as a deterministic Restate workflow bound to the
+source deployment generation. It copies the resource record and outputs,
+atomically transfers ownership, and removes the source only after the
+destination accepts it. Retrying after a lost response attaches to the same
+workflow result. Destination collisions or generation changes leave the source
+and its ownership intact.
 
 ---
 
@@ -1097,3 +1135,4 @@ styled text: `{"error": "<message>", "exitCode": <code>}`.
 | `PRAXIS_ACCOUNT`           | Default AWS account for provider calls |
 | `PRAXIS_WORKSPACE`         | Active workspace override              |
 | `PRAXIS_OUTPUT`            | Default output format (`table`/`json`) |
+| `PRAXIS_PLAN_SIGNING_KEY`  | Saved-plan HMAC key (32+ bytes; must match Core) |

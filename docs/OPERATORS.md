@@ -46,7 +46,9 @@ Every Praxis component is fully decoupled. Restate, Praxis Core, and each driver
 
 This means:
 
-- **Restate can run anywhere**: self-hosted on a VM, as a container in your cluster, or on [Restate Cloud](https://restate.dev/cloud/) as a fully managed service. Praxis services only need HTTP connectivity to Restate's ingress and admin endpoints.
+- **Restate is self-hosted for Praxis alpha**: run it on a VM, with Docker
+  Compose, or alongside the Praxis services. The managed deployment and
+  registration topology is not shipped in this release.
 - **Each driver pack is independently deployable**: The storage pack can run on a different machine (or in a different cloud) from the network pack. Add a new driver to the appropriate pack without touching other packs. Remove a pack by deregistering it from Restate.
 - **Praxis Core is stateless**: It holds no local state — all durable state lives in Restate. Run one replica or ten; Restate routes invocations.
 - **Drivers are stateless**: All resource state (desired spec, observed state, outputs, status) is stored in Restate Virtual Objects. Driver processes can be replaced, restarted, or scaled without data loss.
@@ -59,11 +61,12 @@ The only coupling point is Restate itself, which acts as the message bus, state 
 |---|---|---|
 | **Single instance** | One Restate container (the docker-compose default) | Local dev, small deployments |
 | **HA cluster** | Multi-node Restate with replicated log storage | Production self-hosted deployments |
-| **Restate Cloud** | Fully managed Restate — no infrastructure to operate | Production with minimal ops overhead |
 
 For self-hosted HA, Restate stores its log and state snapshots in an object store (S3). See [State & Backups](#state--backups) for details.
 
-For Restate Cloud, replace the Restate admin/ingress URLs in your configuration with the cloud-provided endpoints. All Praxis services register against Restate Cloud the same way they register against a local instance — the protocol is identical.
+Managed Restate is intentionally not a Praxis alpha option. Do not point the
+chart at remote admin/ingress URLs; provisioning and registration for that
+topology have not been implemented.
 
 ### Port Map (Reference Stack)
 
@@ -82,21 +85,24 @@ For Restate Cloud, replace the Restate admin/ingress URLs in your configuration 
 
 ### Network Exposure
 
-**The Restate ingress (8080) and admin API (9070) must never be reachable from untrusted networks.** The ingress performs no authentication, and Praxis exposes credential management over it: `AuthService/<alias>/GetCredentials` returns plaintext AWS credentials to any caller, and `Configure` accepts credential changes from any caller. The admin API can register arbitrary new service endpoints. Treat network access to these ports as equivalent to administrator access to every registered AWS account. See [Auth & Workspaces — Security Model](AUTH.md#security-model-the-ingress-is-the-trust-boundary) for the full threat model.
+**The Restate ingress (8080) and admin API (9070) must never be reachable from untrusted networks.** Credential-bearing Auth handlers are ingress-private, but the ingress still exposes privileged account configuration and infrastructure commands without end-user authorization. The admin API can register arbitrary new service endpoints. Treat network access to these ports as Praxis administrator access; registered services can obtain credentials internally. See [Auth & Workspaces — Security Model](AUTH.md#security-model-the-ingress-is-the-trust-boundary) for the full threat model.
 
 Defaults are private — keep them that way:
 
 - **Docker Compose** binds all ports to `127.0.0.1`. Do not rebind to `0.0.0.0` on a shared host without a firewall in front.
-- **Helm chart** creates `ClusterIP` services only. Do not convert them to `LoadBalancer`/`NodePort` or add an Ingress for ports 8080/9070. Add a NetworkPolicy restricting traffic to the workloads that legitimately call Praxis (CI runners, operator tooling).
-- **Remote access** belongs behind an authenticating layer: VPN, SSH tunnel, or an mTLS/OIDC reverse proxy that terminates TLS — or use [Restate Cloud](https://restate.dev/cloud/), whose ingress requires API keys.
+- **Helm chart** creates `ClusterIP` services and enables ingress NetworkPolicies
+  by default. Praxis handler port 9080 accepts only the bundled Restate pod;
+  Restate admin port 9070 remains release-local. Declare trusted callers under
+  `networkPolicy.extraRestateIngress` and metrics scrapers under
+  `networkPolicy.extraMetricsIngress`; do not broadly expose either service.
+- **Remote access** belongs behind an authenticating layer: VPN, SSH tunnel, or an mTLS/OIDC reverse proxy that terminates TLS.
 - The driver-pack endpoint ports (9080-9087) only need to be reachable *from Restate*, nowhere else.
 
 ### Kubernetes Deployment (Helm)
 
 The recommended way to deploy Praxis on Kubernetes is with the Helm chart
 attached to the mutable GitHub alpha release. The chart deploys Praxis Core,
-all driver packs, and optionally a bundled Restate instance, or points to an
-external one such as Restate Cloud.
+all driver packs and the bundled Restate instance.
 
 ```bash
 # Deploy with bundled Restate
@@ -104,13 +110,6 @@ helm install praxis https://github.com/shirvan/praxis/releases/download/alpha/pr
   --namespace praxis-system --create-namespace \
   --set aws.region=us-east-1 \
   --set account.credentialSource=default
-
-# Deploy with Restate Cloud (no bundled Restate)
-helm install praxis https://github.com/shirvan/praxis/releases/download/alpha/praxis-alpha-chart.tgz \
-  --namespace praxis-system --create-namespace \
-  --set restate.enabled=false \
-  --set restate.external.ingressUrl=https://<env>.dev.restate.cloud:8080 \
-  --set restate.external.adminUrl=https://<env>.dev.restate.cloud:9070
 
 # Wait for readiness
 kubectl -n praxis-system wait --for=condition=ready pod \
@@ -129,14 +128,49 @@ Key Helm values:
 
 | Value | Default | Description |
 |-------|---------|-------------|
-| `restate.enabled` | `true` | Deploy a bundled Restate StatefulSet |
-| `restate.external.ingressUrl` | `""` | Restate ingress URL (required when `restate.enabled=false`) |
-| `restate.external.adminUrl` | `""` | Restate admin URL (required when `restate.enabled=false`) |
 | `aws.region` | `us-east-1` | Default AWS region |
 | `account.credentialSource` | `default` | `static`, `role`, or `default` |
+| `account.existingSecret` | empty | Existing Secret for static credentials; preferred over inline values |
+| `serviceAccount.annotations` | `{}` | AWS workload-identity annotations for Core and driver packs |
+| `serviceAccount.automountServiceAccountToken` | `false` | Enable only if the selected workload-identity mechanism requires it |
+| `savedPlans.existingSecret` | empty | Existing Secret containing the saved-plan HMAC key |
+| `savedPlans.maxAge` | `1h` | Maximum accepted age for a signed saved plan |
+| `restate.requestIdentity.existingSecret` | empty | Existing Secret containing Restate's ED25519 private PEM |
+| `restate.requestIdentity.publicKeys` | `[]` | Matching `publickeyv1_...` keys trusted by every Praxis handler |
+| `networkPolicy.enabled` | `true` | Restrict Restate and handler ingress |
 | `drivers.<name>.autoscaling.enabled` | `false` | Enable HPA for a driver pack |
 
 See [`charts/praxis/values.yaml`](../charts/praxis/values.yaml) for the full set of configurable values.
+
+The chart applies a non-root pod policy, RuntimeDefault seccomp, dropped Linux
+capabilities, no privilege escalation, and a read-only root filesystem to
+Praxis containers. Restate and the bounded registration Job receive compatible
+hardening and resource limits.
+
+For AWS production deployments, prefer workload identity with
+`account.credentialSource=default`. Attach the role through
+`serviceAccount.annotations` according to the AWS identity mechanism in use.
+If static credentials are unavoidable, set `account.existingSecret`; it must
+contain `PRAXIS_ACCOUNT_ACCESS_KEY_ID`,
+`PRAXIS_ACCOUNT_SECRET_ACCESS_KEY`, `AWS_ACCESS_KEY_ID`, and
+`AWS_SECRET_ACCESS_KEY`. Inline credential and signing-key values are intended
+only for local evaluation.
+
+### Signed Restate-to-handler requests
+
+Network policy limits reachability; request identity lets each Praxis handler
+also prove that an invocation came from the configured Restate server. Create
+an existing Secret containing Restate's ED25519 private PEM, then set both
+`restate.requestIdentity.existingSecret` and the matching
+`restate.requestIdentity.publicKeys`. The chart mounts the private key only into
+Restate and passes public keys to Core and every driver through
+`PRAXIS_RESTATE_IDENTITY_KEYS`. Rendering fails if only one half is configured.
+
+This authenticates Restate callbacks to service handlers. It does not add end-
+user authentication to ingress port 8080, so the ingress trust boundary still
+requires private networking or an authenticating proxy. See the
+[Restate request-signing documentation](https://docs.restate.dev/services/security)
+for key generation and rotation.
 
 ### Raw Manifests (Without Helm)
 
@@ -219,13 +253,15 @@ Praxis Core and every driver load the same `.env` file. Copy `.env.example` to `
 |---------------------------|------------------|-------------------------------------------|
 | `PRAXIS_LISTEN_ADDR`      | `0.0.0.0:9080`  | HTTP listen address for Restate SDK       |
 | `PRAXIS_RESTATE_ENDPOINT` | `http://localhost:8080` | Restate ingress URL (Core + CLI)   |
+| `PRAXIS_RESTATE_IDENTITY_KEYS` | *(empty)* | Comma/space-separated Restate `publickeyv1_...` verification keys |
 | `PRAXIS_SCHEMA_DIR`       | `./schemas`      | Filesystem path to the CUE schema bundle  |
+| `PRAXIS_PLAN_SIGNING_KEY` | *(empty)* | HMAC key (minimum 32 bytes); saved-plan export/apply is disabled when absent |
+| `PRAXIS_SAVED_PLAN_MAX_AGE` | `1h` | Server-enforced replay window for signed saved plans |
 | `AWS_ENDPOINT_URL`        | *(empty)*        | AWS endpoint override (e.g. `http://moto:4566`) |
 
 ### Account Settings
 
 | Variable                            | Required          | Description                                          |
-|-------------------------------------|-------------------|------------------------------------------------------|
 | `PRAXIS_ACCOUNT_NAME`               | Yes               | Account name users pass as `--account`               |
 | `PRAXIS_ACCOUNT_REGION`             | Yes               | Default AWS region for this account                  |
 | `PRAXIS_ACCOUNT_CREDENTIAL_SOURCE`  | Yes               | `static`, `role`, or `default`                       |
@@ -241,6 +277,24 @@ Praxis currently supports exactly one configured account per deployed stack. Use
 - **static** — Explicit access key + secret key. Set both `PRAXIS_ACCOUNT_ACCESS_KEY_ID` and `PRAXIS_ACCOUNT_SECRET_ACCESS_KEY`.
 - **role** — Assume `PRAXIS_ACCOUNT_ROLE_ARN` using the container's identity. Optionally set `PRAXIS_ACCOUNT_EXTERNAL_ID`.
 - **default** — Use the standard AWS credential chain (instance profile, environment, config file).
+
+At first successful use, Praxis resolves the credentials with STS
+`GetCallerIdentity` and binds the account alias to that immutable 12-digit AWS
+account ID. A later credential rotation may preserve the alias only when it
+resolves to the same account. Resource driver keys use that ID as their scope,
+so identical provider keys in different AWS accounts cannot collide.
+
+### Saved-plan key handling
+
+The signing key must be stable across Core replicas and restarts. Rotate it as
+a coordinated change: plans signed by an old key stop validating immediately.
+Set a short `PRAXIS_SAVED_PLAN_MAX_AGE` appropriate to the deployment pipeline.
+
+Ordinary `praxis plan` responses omit workflow-ready execution material. The
+explicit `--out` workflow produces a mode-0600 signed file, but that file may
+contain values resolved from SSM. HMAC authenticates the contents; it does not
+encrypt them. Store saved plans as secrets, limit access in CI artifact stores,
+never commit them, and delete them after the deployment window.
 
 ## Restate Administration
 
@@ -402,6 +456,11 @@ Every subsequent `praxis deploy`/`praxis apply` targeting the workspace stops
 at the gate. Deployments without a workspace, or into unprotected workspaces,
 are unaffected.
 
+Alpha fails closed when a protected-workspace re-apply would remove, orphan, or
+replace an existing resource identity during pre-submission cleanup. That
+cleanup cannot run ahead of approval; retain the identity or perform an
+explicitly approved deployment delete before applying the revised template.
+
 ### The Operator Flow
 
 ```bash
@@ -533,7 +592,7 @@ graph LR
 | Data | Purpose |
 |---|---|
 | Virtual Object state | Desired spec, observed state, outputs, status, generation counters for every managed resource |
-| Invocation journals | Step-by-step execution log for durable replay on failure |
+| Invocation journals | Step-by-step execution log for durable replay, including submitted execution specs |
 | Timers | Scheduled reconciliation callbacks (one per managed resource) |
 | Promise results | Workflow promise resolutions |
 
@@ -551,8 +610,6 @@ destination = "s3://my-restate-snapshots/praxis/"
 
 Restate automatically takes periodic snapshots of Virtual Object state and trims the write-ahead log. On recovery, Restate restores from the latest snapshot and replays any remaining log entries.
 
-For **Restate Cloud**, snapshot storage and replication are managed by the service — no operator configuration needed.
-
 ### Recovery Model
 
 Because Praxis services are stateless:
@@ -562,6 +619,13 @@ Because Praxis services are stateless:
 3. **Lost Restate?** Restore from S3 snapshots. Restate recovers all Virtual Object state, pending timers, and in-flight journals. Praxis services resume exactly where they left off.
 
 There is nothing to back up on the Praxis side. Back up Restate's S3 bucket and you have the entire system state.
+
+Treat the Restate data volume, snapshots, object-store bucket, journals, and
+admin UI as secret-bearing infrastructure. Execution plans can contain SSM-
+resolved values, and durable invocations retain their request payloads. Encrypt
+volumes and S3 storage at rest, restrict bucket and admin access, encrypt backup
+transport, and align snapshot/journal retention with your secret-rotation and
+incident-response policy.
 
 ## Troubleshooting
 

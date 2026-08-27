@@ -31,10 +31,11 @@ graph TD
     Producers -->|"CloudEvent"| EB["EventBus<br/>(Restate Virtual Object)"]
 
     EB -->|"Append"| ES["Event Store<br/>(per-deployment stream)"]
-    EB -->|"Fan-out"| SR["Sink Router<br/>(Restate Service)"]
+    EB -->|"Enqueue"| SR["Sink Router<br/>(Restate Service)"]
+    SR --> OUT["Sink Delivery Outbox<br/>(per sink + deployment)"]
 
-    SR --> WH["Webhook Sink"]
-    SR --> RPC["Restate RPC Sink<br/>(custom consumers)"]
+    OUT --> WH["Webhook Sink"]
+    OUT --> RPC["Restate RPC Sink<br/>(custom consumers)"]
 
     CLI["CLI observe"] -->|"Poll ListSince"| ES
     AUDIT["Audit Trail"] -->|"ListSince / ListByType"| ES
@@ -48,20 +49,26 @@ graph TD
 | `EventBus` | Virtual Object | `"global"` | Receives CloudEvents, validates against CUE schemas, routes to store + sinks |
 | `DeploymentEventStore` | Virtual Object | `<deploymentKey>` | Chunked append-only per-deployment event stream |
 | `SinkRouter` | Basic Service | — | Fan-out delivery to registered notification sinks |
+| `SinkDeliveryOutbox` | Virtual Object | `<sink>~<deployment>` | Durable, ordered delivery with an acknowledgement cursor |
 | `NotificationSinkConfig` | Virtual Object | `"global"` | Sink registrations, delivery configuration, health tracking |
-| `ResourceEventOwnerObj` | Virtual Object | `<resourceKey>` | Maps resource keys to deployment/workspace context for drift events |
+| `ResourceEventOwnerObj` | Virtual Object | `<kind>~base64url(<account-scoped-key>)` | Exclusive resource ownership and drift-event context |
 | `ResourceEventBridge` | Basic Service | — | Resolves ownership and emits drift CloudEvents on behalf of drivers |
 
 ### Deployment Model
 
 The event system is hosted by **`praxis-core`** alongside the command service
 and orchestrator — there is no separate notifications container. Core registers
-the six event services (`EventBus`, `DeploymentEventStore`, `ResourceEventOwnerObj`,
-`ResourceEventBridge`, `SinkRouter`, `NotificationSinkConfig`) with Restate.
+the seven event services (`EventBus`, `DeploymentEventStore`, `ResourceEventOwnerObj`,
+`ResourceEventBridge`, `SinkRouter`, `SinkDeliveryOutbox`,
+`NotificationSinkConfig`) with Restate.
 Producers (workflows, command handlers, drivers) call `EventBus.Emit` via
-one-way send — Restate routes the message regardless of which container
+durable service request — Restate routes the message regardless of which container
 registered the target service, so drivers in other packs need no direct
 network coupling to core.
+The production binding keeps event production, retention mutation, event-store
+append/prune, drift reports, delivery routing, and delivery health updates
+ingress-private. Public callers can read event streams and configure or test
+sinks, but cannot forge audit/rollback evidence.
 
 ---
 
@@ -215,15 +222,15 @@ events land in `__system__/retention/<workspace>`.
 
 ## EventBus — Central Event Router
 
-The `EventBus` Virtual Object is the single entry point for all event emission. Producers call `EventBus.Emit` via one-way send instead of writing directly to the event store.
+The `EventBus` Virtual Object is the single entry point for all event emission. Producers call `EventBus.Emit` through a durable service request instead of writing directly to the event store.
 
 ### Service Contract
 
-| Handler | Context | Purpose |
-|---------|---------|---------|
-| `Emit` | Exclusive | Validate, enrich, and route a single CloudEvent |
-| `ScheduleRetentionSweep` | Exclusive | Schedule the next retention sweep via durable timer |
-| `RunRetentionSweep` | Exclusive | Execute retention pruning |
+| Handler | Context | Ingress | Purpose |
+|---------|---------|---------|---------|
+| `Emit` | Exclusive | Private | Validate, enrich, and route a single CloudEvent |
+| `ScheduleRetentionSweep` | Exclusive | Private | Schedule the next retention sweep via durable timer |
+| `RunRetentionSweep` | Exclusive | Private | Execute retention pruning |
 
 ### Emit Flow
 
@@ -231,9 +238,11 @@ The `EventBus` Virtual Object is the single entry point for all event emission. 
 2. **Schema-validate** — validate the `data` payload against CUE schemas under `schemas/events/` for the event's type
 3. **Enrich** — add `time` if missing (via `restate.Run`-wrapped `time.Now()`)
 4. **Store** — request to `DeploymentEventStore.Append` (keyed by `deployment` extension), which assigns the sequence number
-5. **Fan-out** — one-way send to `SinkRouter.Deliver` for external sinks (skipped for system events)
+5. **Fan-out** — request `SinkRouter.Deliver`, which durably enqueues every matching outbox before acknowledging (skipped for system events)
 
-Sink fan-out is a fire-and-forget send. Restate's durable messaging guarantees delivery without the producer blocking.
+The router waits only for Restate to durably enqueue each matching outbox
+invocation. External delivery happens behind that boundary, so an unavailable
+endpoint cannot block event producers.
 
 ### Event Emission Helpers
 
@@ -316,9 +325,12 @@ For fleet-wide alerting, register a webhook sink with a filter instead.
 
 Drift events originate from driver reconciliation loops running in separate containers (`praxis-compute`, `praxis-network`, etc.). These drivers don't have direct access to deployment context (workspace, deployment key, generation). The ownership bridge resolves this.
 
-### ResourceEventOwnerObj (Virtual Object, key: `<resourceKey>`)
+### ResourceEventOwnerObj (Virtual Object, key: resource identity)
 
-Maps resource keys to their deployment/workspace context. Updated by the orchestrator when resources are provisioned or imported. Drivers read from this to look up ownership.
+Maps a collision-free identity made from the resource kind and account-scoped
+driver key to its deployment/workspace context. The orchestrator claims this
+identity before a deployment mutates the resource, rejects competing owners,
+and updates or releases the claim during explicit move/delete/orphan flows.
 
 ### ResourceEventBridge (Basic Service)
 
@@ -361,17 +373,21 @@ POST JSON CloudEvents to an HTTP endpoint:
 }
 ```
 
-- URL is validated as HTTPS (HTTP allowed only for localhost/development)
+- URL is validated as HTTPS (HTTP is allowed only for explicit localhost or
+  loopback development endpoints)
 - Headers support SSM references for secrets (`ssm:///path/to/secret`), resolved at delivery time via the existing Auth Service SSM resolver
-- Retry with exponential backoff, capped at configurable max attempts
+- Each attempt cycle uses linear backoff up to `maxAttempts`; the durable
+  outbox starts another cycle after the configured delay until delivery is
+  acknowledged or the sink is removed
 - Circuit breaker: after consecutive failures, the sink is marked open and delivery is paused
 
 #### Restate RPC Sink
 
-Deliver events as a Restate service-to-service send to any service registered
-with the same Restate instance. This is the extension hook for custom
-consumers — write a service in any language, register it, and receive every
-matching `SequencedCloudEvent` without polling:
+Deliver events as an acknowledged Restate service-to-service request to any
+service registered with the same Restate instance. This is the extension hook
+for custom consumers — write a handler that accepts `SequencedCloudEvent` and
+returns an empty success response. The outbox waits for that response before
+advancing to the next event:
 
 ```json
 {
@@ -439,16 +455,24 @@ Each sink specifies a filter that determines which events it receives:
 
 An event passes the filter if it matches **all** specified criteria (AND logic). Omitting a criterion means "match all" for that field.
 
-### SinkRouter Delivery
+### Durable Sink Delivery
 
-The `SinkRouter` receives events from the EventBus and delivers them to matching sinks:
+The `SinkRouter` receives events from the EventBus and enqueues matching work:
 
 1. Read all sink configurations from `NotificationSinkConfig`
 2. For each sink, evaluate the filter against the event
-3. For matching sinks, dispatch delivery based on sink type
-4. Record delivery status (success/failure) on the sink record
+3. For each match, send the event to a `SinkDeliveryOutbox` keyed by sink and
+   deployment
 
-Delivery to each sink is wrapped in `restate.Run` so that successful deliveries are not re-executed on replay. Failed deliveries are retried according to the sink's retry policy.
+Each outbox is serialized by Restate. It records its last acknowledged
+sequence and does not return from one event until that event succeeds or the
+sink is explicitly removed. External HTTP work and timestamps are journaled
+inside `restate.Run`, so replay does not repeat an already-recorded attempt.
+The outbox refreshes sink configuration before each cycle, allowing endpoint or
+credential rotation to recover queued deliveries.
+Each sink registration also has a durable generation. Removing and recreating
+the same name cancels work queued for the removed generation instead of sending
+old events to the new destination.
 
 ### Delivery Status and Circuit Breaker
 
@@ -479,9 +503,16 @@ type NotificationSinkHealth struct {
 
 ### Delivery Guarantees
 
-- **At-least-once** — Restate's durable execution ensures events are delivered at least once to each matching sink. Sinks must be idempotent or tolerate duplicates.
-- **Ordering** — events are delivered in sequence within a deployment. Cross-deployment ordering is not guaranteed.
-- **Backpressure** — if a sink is consistently failing, the circuit breaker pauses delivery. A `dev.praxis.system.sink.delivery_failed` event is emitted so operators can investigate.
+- **At-least-once** — a successful response followed by a network failure can
+  still produce a duplicate, so sinks must be idempotent or tolerate duplicates.
+- **Ordering and deduplication** — one sink/deployment stream advances only
+  after acknowledgement; a durable sequence cursor ignores replayed older
+  records. Cross-deployment ordering is not guaranteed.
+- **Backpressure** — failures hold later events in that sink/deployment outbox.
+  The circuit breaker pauses attempts durably, then resumes with the oldest
+  unacknowledged event. Other sinks and deployments continue independently.
+- **Cancellation** — explicitly removing a sink cancels its queued deliveries;
+  recreating the same name does not resurrect an old event.
 
 ---
 
@@ -491,7 +522,10 @@ Praxis stores events in Restate's built-in K/V store. The retention system keeps
 
 ### Retention Policy
 
-Retention is configured per-workspace via the Workspace Service. The CUE schema under `schemas/notifications/retention.cue` validates the policy:
+Retention is configured per-workspace via the Workspace Service. Workspaces
+without an explicit retention block use the defaults below, and configuring a
+workspace schedules both its deployment streams and the global system-stream
+sweep. The CUE schema under `schemas/notifications/retention.cue` validates the policy:
 
 ```cue
 // schemas/notifications/retention.cue
@@ -528,7 +562,7 @@ flowchart TD
     NEXT --> SCHED["Schedule next sweep"]
 ```
 
-The sweep operates chunk-by-chunk, not event-by-event. A chunk is eligible for pruning when **all** events in it are older than `maxAge`, or when the total event count across all chunks exceeds `maxEventsPerDeployment` (oldest chunks first).
+The sweep operates chunk-by-chunk, not event-by-event. A chunk is eligible for pruning when **all** events in it are older than `maxAge`, or when the total event count across all chunks exceeds `maxEventsPerDeployment` (oldest chunks first). Pruning advances a durable first-active-chunk cursor, so later reads and sweeps do not rescan tombstoned chunk numbers. Synthetic retention and sink-system streams are swept explicitly because they are not present in the deployment index.
 
 If you need long-term archival of events, register a webhook (or `restate_rpc`)
 sink — every event is delivered as it happens, so the external system of record
@@ -694,8 +728,14 @@ praxis get config events.retention
 
 ## Security Considerations
 
-- **Webhook URLs** — validated as HTTPS in production. HTTP is allowed only for `localhost` or when explicitly opted in for development.
-- **Secrets in headers** — use SSM references (`ssm:///path/to/secret`), resolved at delivery time via the existing Auth Service SSM resolver. Raw secrets are never stored in sink configuration.
+- **Webhook URLs** — HTTPS is required except for explicit localhost/loopback
+  development endpoints. Userinfo and direct non-public IP destinations are
+  rejected. Delivery bypasses environment proxies, resolves DNS through a
+  guarded dialer, rejects private, loopback, link-local, and carrier-grade NAT
+  answers, pins the validated address for the connection, enforces TLS 1.2+,
+  and never follows redirects. This blocks common metadata-service and DNS
+  rebinding SSRF paths.
+- **Secrets in headers** — use SSM references (`ssm:///path/to/secret`), resolved at delivery time via the existing Auth Service SSM resolver. Plaintext header values are accepted for non-secret metadata but are durably stored, so never place credentials in them. Public `Get`/`List` responses redact plaintext values; SSM references remain visible.
 - **Sensitive data in events** — following CloudEvents security guidance, event payloads do not contain credentials, secrets, or PII. Resource outputs included in events exclude sensitive fields (e.g., password outputs are omitted).
 - **Sink validation** — `test-sink` sends a synthetic event with a known shape so operators can verify connectivity without exposing real deployment data.
 
@@ -711,6 +751,7 @@ sequenceDiagram
     participant EB as EventBus
     participant ES as DeploymentEventStore
     participant SR as SinkRouter
+    participant OUT as SinkDeliveryOutbox
     participant WH as Webhook Endpoint
     participant CLI as CLI observe
 
@@ -718,11 +759,18 @@ sequenceDiagram
     EB->>EB: Validate + enrich
     EB->>ES: Append(event)
     ES-->>EB: SequencedCloudEvent
-    EB-->>SR: Send(Deliver, event)
+    EB->>SR: Deliver(event)
 
     SR->>SR: Load sink configs
     SR->>SR: Evaluate filters
-    SR->>WH: POST CloudEvent JSON
+    SR-->>OUT: Durable enqueue
+    OUT->>WH: POST CloudEvent JSON
+    alt acknowledged
+        WH-->>OUT: 2xx
+        OUT->>OUT: Advance sequence cursor
+    else failure
+        OUT->>OUT: Durable retry / circuit pause
+    end
 
     CLI->>ES: ListSince(lastSeq)
     ES-->>CLI: []CloudEvent
@@ -743,7 +791,8 @@ internal/
       event_builders.go       # Typed CloudEvent constructors for all event types
       event_bus.go            # EventBus Virtual Object
       event_store.go          # DeploymentEventStore Virtual Object
-      notification_sinks.go   # NotificationSinkConfig + SinkRouter
+      notification_sinks.go   # NotificationSinkConfig + router + durable outbox
+      webhook_transport.go    # SSRF-resistant webhook validation and transport
       resource_event_bridge.go  # ResourceEventOwnerObj + ResourceEventBridge
       retention.go            # Retention sweep + pruning
   eventing/

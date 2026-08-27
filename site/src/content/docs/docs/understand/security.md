@@ -9,7 +9,12 @@ Praxis treats its ingress boundary as trusted operator access. Protect Restate i
 
 ## AWS credentials
 
-Credential configurations are named accounts. Drivers request credentials at provider-call time through the Auth Service. Prefer role assumption for real AWS environments so long-lived access keys are not stored in templates or deployment specifications.
+Credential configurations are named aliases. The first successful STS
+resolution binds each alias permanently to its 12-digit AWS account ID, and
+resource identities use that ID rather than the mutable alias. Drivers request
+credentials at provider-call time through the Auth Service. Prefer workload
+identity or role assumption for real AWS environments so long-lived access
+keys are not stored in templates or deployment specifications.
 
 ## Template secrets
 
@@ -17,7 +22,12 @@ Templates can reference values through the supported SSM secret protocol. Secret
 
 ## Plan review
 
-Saved plans can be reviewed separately from application. Praxis checks content integrity and plan age before use. Protected workspaces can suspend deployments at a durable approval gate.
+Saved plans can be reviewed separately from application. They require a
+32-byte-or-longer HMAC key shared by CLI and Core. Core verifies the signature,
+age, source, schemas, dependency graph, resource identities, and current
+policies before use. The HMAC is not encryption, so saved plan files and
+Restate storage must be protected as sensitive data. Protected workspaces can
+suspend deployments at a durable approval gate.
 
 ## Destructive operations
 

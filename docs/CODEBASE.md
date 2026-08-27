@@ -84,6 +84,7 @@ Each of the 51 driver packages follows this pattern:
 Shared driver code:
 - `internal/drivers/kernel/` — The one lifecycle implementation and durable state envelope
 - `internal/driverpack/genericbinding/` — The one production Restate binding path
+- `internal/drivers/resource_key.go` — Validates account-scoped driver object keys
 - `internal/drivers/tags.go` — Tag comparison helpers
 - `internal/drivers/drift_events.go` — Drift event emission
 - `internal/drivers/autherr.go` — Auth error classifiers
@@ -95,7 +96,7 @@ One adapter per driver, plus shared infrastructure:
 - `{resource}_adapter.go` — Implements `provider.Adapter` interface
 - `{resource}_adapter_test.go` — Spec decoding tests
 - `registry.go` — Central registry, `NewRegistry()` wires all 51 adapters
-- `keys.go` — Key scope types, `JoinKey()`/`SplitKey()`
+- `keys.go` — Provider-key assembly plus `ScopeKey()`/`SplitScopedKey()` account identity
 - `adapter.go` — Adapter interface definition
 
 ## Shared Types (`pkg/types/`)
@@ -109,6 +110,7 @@ One adapter per driver, plus shared infrastructure:
 | `policy.go` | Policy, PolicyScope, PolicyRecord |
 | `template.go` | TemplateRef, TemplateRecord, VariableSchema |
 | `contract.go` | Request/Response DTOs (Apply, Plan, Delete, Import, Template, Policy) |
+| `execution_plan.go` | Public workflow-ready saved-plan contract |
 | `conditions.go` | Resource conditions (Ready, Provisioned, Healthy, DriftFree) |
 | `status.go` | StatusResponse type |
 | `errorcode.go` | Stable machine-readable error codes |
@@ -122,8 +124,10 @@ One adapter per driver, plus shared infrastructure:
 | Template evaluation | `internal/core/template/engine.go` → `internal/core/command/pipeline.go` |
 | DAG scheduling | `internal/core/dag/graph.go` → `scheduler.go` → `parser.go` |
 | Error handling | `internal/drivers/awserr/classify.go` → `internal/core/template/errors.go` |
-| Event flow | `internal/core/orchestrator/event_bus.go` → `event_store.go` → `notification_sinks.go` |
-| Auth flow | `internal/core/authservice/auth_service.go` → `internal/core/auth/registry.go` |
+| Event flow | `internal/core/orchestrator/event_bus.go` → `event_store.go` → `notification_sinks.go` (router + keyed outbox) |
+| Ownership/state move | `resource_event_bridge.go` → `deployment_state.go` → `state_move_workflow.go` |
+| Saved-plan validation | `internal/core/command/saved_plan.go` → `saved_plan_validation.go` → `orchestrator/plan_validation.go` |
+| Auth flow | `internal/core/authservice/service.go` → `client.go` → `internal/core/auth/registry.go` |
 
 ## See Also
 

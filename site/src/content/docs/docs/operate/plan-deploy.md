@@ -26,6 +26,9 @@ praxis plan stack.cue \
   --out payments.plan.json
 ```
 
+Saved-plan export requires `PRAXIS_PLAN_SIGNING_KEY` with at least 32 bytes.
+Use the same key in the CLI and Praxis Core.
+
 ## Apply a reviewed plan
 
 ```bash
@@ -35,7 +38,11 @@ praxis deploy \
   --wait
 ```
 
-Praxis checks the saved plan’s content hash and age before applying it. Signed plans can add an integrity boundary for a review pipeline.
+All saved plans are signed. Before mutating state, Core verifies the complete
+envelope and re-runs current template, schema, graph, identity, lifecycle, and
+policy validation. Ordinary plan and JSON responses omit the executable plan;
+only `--out` requests it. Treat the resulting `0600` file as a secret because
+resolved values can be present and the signature does not encrypt them.
 
 ## Useful controls
 

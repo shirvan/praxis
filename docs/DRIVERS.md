@@ -71,7 +71,9 @@ See the [Supported Data Source Kinds](TEMPLATES.md#supported-data-source-kinds) 
 
 ## Driver Model
 
-Every cloud resource instance is modeled as a **Restate Virtual Object** keyed by a natural identifier:
+Every cloud resource instance is modeled as a **Restate Virtual Object** keyed
+by the verified 12-digit AWS account ID followed by its provider-native natural
+identifier. The examples below show the provider-native segment:
 
 - S3 Bucket: `my-bucket` (bucket names are globally unique)
 - SecurityGroup: `vpc-123~web-sg` (VPC-scoped, using `~` as separator)
@@ -99,6 +101,11 @@ Every cloud resource instance is modeled as a **Restate Virtual Object** keyed b
 - Metric Alarm: `us-east-1~cpu-alarm` (region-scoped, using `~` as separator)
 - Dashboard: `us-east-1~ops-dashboard` (region-scoped, using `~` as separator)
 
+Core prefixes every one of those keys before addressing a driver. For example,
+the actual EC2 object key is
+`123456789012~us-east-1~web-server`, while the actual S3 object key is
+`123456789012~my-bucket`. Account aliases never appear in a durable driver key.
+
 Each Virtual Object holds:
 
 | Field | Description |
@@ -121,7 +128,9 @@ deletion.
 
 ### Exclusive Handlers (Single-Writer)
 
-These run one-at-a-time per object key. While a `Provision` is running for `my-bucket`, no other exclusive handler can execute on `my-bucket`.
+These run one-at-a-time per account-scoped object key. While a `Provision` is
+running for `123456789012~my-bucket`, no other exclusive handler can execute on
+that identity.
 
 | Handler | Signature | Purpose |
 | --- | --- | --- |
@@ -143,7 +152,12 @@ These can run concurrently and never block exclusive handlers.
 
 The Restate SDK discovers the generic handler set by reflection. Production packs
 must bind drivers through `genericbinding.Reflect`, which enforces the generic
-driver marker before applying `config.DefaultRetryPolicy()`. The retry policy
+driver marker before applying `config.DefaultRetryPolicy()`. `Provision`,
+`Import`, `Delete`, and `ClearState` are ingress-private in production; only
+Core service calls may create, adopt, destroy, or detach driver state. This
+ensures account scoping, exclusive ownership, policy, and deployment records
+cannot be bypassed by calling a driver URL directly. Shared reads and explicit
+`Reconcile` remain available to CLI/API operators. The retry policy
 bounds retries to 50 attempts with exponential backoff (100ms → 60s cap) and
 stops the invocation on exhaustion.
 
@@ -330,7 +344,13 @@ Users can later call Provision with a new spec to update the desired state, and 
 4. Write tombstone state (`Status: Deleted`)
 5. Do NOT schedule reconciliation
 
-The orchestrator checks `lifecycle.preventDestroy` **before** calling the driver's Delete handler. If the flag is set, the driver is never invoked — the orchestrator fails the resource with a terminal error. Drivers themselves do not inspect lifecycle rules.
+The orchestrator checks `lifecycle.preventDestroy` **before** calling the
+driver's Delete handler. If the flag is set, the driver is never invoked — the
+orchestrator fails the resource with a terminal error. Drivers themselves do
+not inspect lifecycle rules. A standalone generation-zero import can instead
+be deleted through `PraxisCommandService.DeleteResource`; the ownership object
+stays exclusively locked until the driver completes and refuses any resource
+attached to a deployment.
 
 Properties:
 
@@ -377,17 +397,23 @@ Each driver owns its key format, producing the shortest natural key for its reso
 | MetricAlarm | Region | `<region>~<name>` | `us-east-1~cpu-alarm` |
 | Dashboard | Region | `<region>~<name>` | `us-east-1~ops-dashboard` |
 
-The `~` separator is URL-safe and does not collide with characters valid in AWS resource names.
+The table lists provider-native key segments. Core wraps every format as
+`<accountID>~<providerKey>`, where `accountID` is the STS-verified 12-digit AWS
+account ID. The `~` separator is URL-safe and does not collide with characters
+valid in the relevant AWS resource names.
 
 ### Key Scopes
 
 | Scope | Format | Description |
 | --- | --- | --- |
-| **Global** | `<name>` | Resource name is globally unique (S3) |
-| **Region** | `<region>~<name>` | Resource name is unique within a region |
-| **Custom** | adapter-defined | Resource has domain-specific scoping (SecurityGroup, NetworkACL = VPC) |
+| **Global** | `<accountID>~<name>` | Resource name is provider-global (S3), with an explicit account ownership boundary |
+| **Region** | `<accountID>~<region>~<name>` | Resource name is unique within an account and region |
+| **Custom** | `<accountID>~<adapter-defined>` | Resource has domain-specific scoping (SecurityGroup, NetworkACL = VPC) |
 
-The CLI uses key scope metadata to assemble keys from user input and ambient context (e.g., `PRAXIS_REGION`).
+The CLI uses key-scope metadata to assemble the provider segment from user
+input and ambient context (for example `PRAXIS_REGION`), then asks Core to
+resolve the account/workspace alias to the stable account-scoped key. Direct
+API calls to driver objects must use the complete scoped key.
 
 ---
 
