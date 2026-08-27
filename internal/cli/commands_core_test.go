@@ -40,6 +40,35 @@ func TestPlanCmd_Success(t *testing.T) {
 	_, _, err := executeCmd(t, []string{"plan", tpl}, srv.URL)
 	require.NoError(t, err)
 	assert.Equal(t, "{}", gotReq.Template)
+	assert.False(t, gotReq.ExportExecutionPlan)
+}
+
+func TestPlanCmd_OutExplicitlyRequestsAndProtectsExecutionPlan(t *testing.T) {
+	t.Setenv("PRAXIS_PLAN_SIGNING_KEY", "0123456789abcdef0123456789abcdef")
+	tmp := t.TempDir()
+	tpl := filepath.Join(tmp, "stack.cue")
+	out := filepath.Join(tmp, "saved-plan.json")
+	require.NoError(t, os.WriteFile(tpl, []byte(`{}`), 0644))
+
+	var gotReq types.PlanRequest
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		require.NoError(t, json.NewDecoder(r.Body).Decode(&gotReq))
+		_ = json.NewEncoder(w).Encode(types.PlanResponse{
+			Plan: &types.PlanResult{},
+			ExecutionPlan: &types.ExecutionPlan{
+				DeploymentKey: "saved-plan-test",
+				Resources:     []types.ExecutionPlanResource{},
+			},
+		})
+	}))
+	defer srv.Close()
+
+	_, _, err := executeCmd(t, []string{"plan", tpl, "--out", out}, srv.URL)
+	require.NoError(t, err)
+	assert.True(t, gotReq.ExportExecutionPlan)
+	info, err := os.Stat(out)
+	require.NoError(t, err)
+	assert.Equal(t, os.FileMode(0600), info.Mode().Perm())
 }
 
 func TestPlanCmd_TemplateName_Success(t *testing.T) {
@@ -123,7 +152,7 @@ func TestGetCmd_NoArgs(t *testing.T) {
 
 func TestGetCmd_Resource(t *testing.T) {
 	var paths []string
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewServer(withResourceKeyResolution(t, func(w http.ResponseWriter, r *http.Request) {
 		paths = append(paths, r.URL.Path)
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]string{"status": "Ready"})
@@ -168,7 +197,7 @@ func TestGetCmd_ResourceIncludesReconcilePolicyAndConditions(t *testing.T) {
 // are parsed as extra path segments and Restate rejects the request.
 func TestGetCmd_Resource_SlashKeyIsEscaped(t *testing.T) {
 	var escapedPaths []string
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewServer(withResourceKeyResolution(t, func(w http.ResponseWriter, r *http.Request) {
 		escapedPaths = append(escapedPaths, r.URL.EscapedPath())
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]string{"status": "Ready"})
@@ -178,7 +207,7 @@ func TestGetCmd_Resource_SlashKeyIsEscaped(t *testing.T) {
 	_, _, err := executeCmd(t, []string{"get", "LogGroup/us-east-1~/aws/lambda/app"}, srv.URL)
 	require.NoError(t, err)
 	require.NotEmpty(t, escapedPaths)
-	assert.Equal(t, "/LogGroup/us-east-1~%2Faws%2Flambda%2Fapp/GetStatus", escapedPaths[0])
+	assert.Equal(t, "/LogGroup/123456789012~us-east-1~%2Faws%2Flambda%2Fapp/GetStatus", escapedPaths[0])
 }
 
 // ---------------------------------------------------------------------------
@@ -230,8 +259,11 @@ func TestDeleteCmd_Rollback(t *testing.T) {
 }
 
 func TestDeleteCmd_CloudResource(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		assert.Equal(t, "/S3Bucket/my-bucket/Delete", r.URL.Path)
+	srv := httptest.NewServer(withResourceKeyResolution(t, func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "/PraxisCommandService/DeleteResource", r.URL.Path)
+		var request types.DeleteResourceRequest
+		require.NoError(t, json.NewDecoder(r.Body).Decode(&request))
+		assert.Equal(t, types.DeleteResourceRequest{Kind: "S3Bucket", Key: "123456789012~my-bucket"}, request)
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(nil)
 	}))

@@ -20,10 +20,12 @@ package cli
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/url"
+	"strings"
 	"time"
 
 	restate "github.com/restatedev/sdk-go"
@@ -49,6 +51,7 @@ const (
 	cloudEventStoreName         = "DeploymentEventStore"
 	notificationSinkConfigName  = "NotificationSinkConfig"
 	sinkRouterServiceName       = "SinkRouter"
+	stateMoveWorkflowName       = "StateMoveWorkflow"
 	resourceIndexServiceName    = "ResourceIndex"
 	indexGlobalKey              = "global"
 )
@@ -105,6 +108,21 @@ func (c *Client) ApplySavedPlan(ctx context.Context, req types.ApplySavedPlanReq
 		return nil, err
 	}
 	return &resp, nil
+}
+
+// ResolveResourceKey asks Core to prefix a provider-native key with the stable
+// AWS account ID selected by the account/workspace context.
+func (c *Client) ResolveResourceKey(ctx context.Context, req types.ResolveResourceKeyRequest) (string, error) {
+	resp, err := ingress.Service[types.ResolveResourceKeyRequest, types.ResolveResourceKeyResponse](
+		c.rc, commandServiceName, "ResolveResourceKey",
+	).Request(ctx, req)
+	if err != nil {
+		return "", fmt.Errorf("resolve %s resource key %q: %w", req.Kind, req.Key, err)
+	}
+	if strings.TrimSpace(resp.Key) == "" {
+		return "", fmt.Errorf("resolve %s resource key %q: Core returned an empty key", req.Kind, req.Key)
+	}
+	return resp.Key, nil
 }
 
 // Plan performs a dry-run evaluation of a CUE template. It returns the plan
@@ -420,13 +438,13 @@ func (c *Client) GetResourceInputs(ctx context.Context, kind, key string) (map[s
 	return inputs, nil
 }
 
-// DeleteResource deletes a single cloud resource by calling the driver's
-// Delete handler on its Virtual Object. The driver handles cloud-side teardown
-// and clears its local state.
+// DeleteResource deletes a standalone imported cloud resource through the
+// command service. Core serializes the operation with the ownership claim and
+// rejects resources that belong to a deployment.
 func (c *Client) DeleteResource(ctx context.Context, kind, key string) error {
-	_, err := ingress.Object[restate.Void, restate.Void](
-		c.rc, kind, escapeKey(key), "Delete",
-	).Request(ctx, restate.Void{})
+	_, err := ingress.Service[types.DeleteResourceRequest, restate.Void](
+		c.rc, "PraxisCommandService", "DeleteResource",
+	).Request(ctx, types.DeleteResourceRequest{Kind: kind, Key: key})
 	if err != nil {
 		return fmt.Errorf("delete %s/%s: %w", kind, key, err)
 	}
@@ -627,9 +645,8 @@ func (c *Client) SetWorkspaceEventRetention(ctx context.Context, name string, po
 // State management calls
 // --------------------------------------------------------------------------
 
-// StateMv renames a resource within a deployment or moves it across
-// deployments. For same-deployment renames it calls MoveResource directly.
-// For cross-deployment moves it removes from source and adds to destination.
+// StateMv renames a resource within one deployment or submits a durable,
+// idempotent workflow for a cross-deployment transfer.
 func (c *Client) StateMv(ctx context.Context, req types.StateMvRequest) (*types.StateMvResponse, error) {
 	newName := req.NewName
 	if newName == "" {
@@ -648,41 +665,33 @@ func (c *Client) StateMv(ctx context.Context, req types.StateMvRequest) (*types.
 			return nil, fmt.Errorf("rename resource in %q: %w", req.SourceDeployment, err)
 		}
 	} else {
-		// Cross-deployment move: remove from source, add to destination.
-		original, err := ingress.Object[string, orchestrator.ResourceState](
-			c.rc, stateServiceName, req.SourceDeployment, "RemoveResource",
-		).Request(ctx, req.ResourceName)
+		// Bind the operation to the source generation. The generation participates
+		// in the deterministic workflow ID, so retrying a lost response rejoins
+		// the same workflow while a later recreated resource gets a new ID.
+		source, err := c.GetDeployment(ctx, req.SourceDeployment)
 		if err != nil {
-			return nil, fmt.Errorf("remove resource %q from %q: %w", req.ResourceName, req.SourceDeployment, err)
+			return nil, fmt.Errorf("inspect source deployment %q: %w", req.SourceDeployment, err)
 		}
-
-		rs := original
-		rs.Name = newName
-		// Clear DependsOn since dependencies may not exist in the destination.
-		rs.DependsOn = nil
-
-		_, err = ingress.Object[orchestrator.ResourceState, restate.Void](
-			c.rc, stateServiceName, req.DestDeployment, "AddResource",
-		).Request(ctx, rs)
+		if source == nil || source.Generation <= 0 {
+			return nil, fmt.Errorf("source deployment %q has no valid generation", req.SourceDeployment)
+		}
+		req.SourceGeneration = source.Generation
+		resp, err := ingress.Workflow[types.StateMvRequest, types.StateMvResponse](
+			c.rc, stateMoveWorkflowName, stateMoveWorkflowID(req), "Run",
+		).Request(ctx, req)
 		if err != nil {
-			// Compensate: the resource was already removed from the source, so
-			// try to restore it there before reporting the failure.
-			if _, restoreErr := ingress.Object[orchestrator.ResourceState, restate.Void](
-				c.rc, stateServiceName, req.SourceDeployment, "AddResource",
-			).Request(ctx, original); restoreErr != nil {
-				serialized, marshalErr := json.Marshal(original)
-				if marshalErr != nil {
-					serialized = fmt.Appendf(nil, "<failed to serialize resource state: %v>", marshalErr)
-				}
-				return nil, fmt.Errorf(
-					"add resource %q to %q failed: %v; restoring it to %q also failed: %v. "+
-						"The resource state is no longer tracked by either deployment. "+
-						"To recover, re-add it manually by calling DeploymentStateObj/%s/AddResource with this state: %s",
-					newName, req.DestDeployment, err, req.SourceDeployment, restoreErr,
-					req.SourceDeployment, serialized)
+			// A lost response followed by a retry receives "already invoked" from
+			// the run handler. Attach to the deterministic workflow ID to recover
+			// the original durable result instead of starting another transfer.
+			attached, attachErr := ingress.WorkflowHandle[types.StateMvResponse](
+				c.rc, stateMoveWorkflowName, stateMoveWorkflowID(req),
+			).Attach(ctx)
+			if attachErr == nil {
+				return &attached, nil
 			}
-			return nil, fmt.Errorf("add resource %q to %q: %w (resource was restored to %q)", newName, req.DestDeployment, err, req.SourceDeployment)
+			return nil, fmt.Errorf("move resource %q from %q to %q: %w", req.ResourceName, req.SourceDeployment, req.DestDeployment, err)
 		}
+		return &resp, nil
 	}
 
 	return &types.StateMvResponse{
@@ -691,4 +700,11 @@ func (c *Client) StateMv(ctx context.Context, req types.StateMvRequest) (*types.
 		OldName:          req.ResourceName,
 		NewName:          newName,
 	}, nil
+}
+
+func stateMoveWorkflowID(req types.StateMvRequest) string {
+	payload := fmt.Sprintf("%s\x00%s\x00%s\x00%s\x00%d",
+		req.SourceDeployment, req.ResourceName, req.DestDeployment, req.NewName, req.SourceGeneration)
+	digest := sha256.Sum256([]byte(payload))
+	return fmt.Sprintf("state-mv-%x", digest[:16])
 }

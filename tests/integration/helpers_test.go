@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"net/http"
 	"testing"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
@@ -21,6 +22,7 @@ import (
 
 	"github.com/restatedev/sdk-go/ingress"
 	"github.com/shirvan/praxis/internal/core/authservice"
+	"github.com/shirvan/praxis/internal/core/orchestrator"
 
 	"github.com/shirvan/praxis/internal/drivers/s3"
 	"github.com/shirvan/praxis/internal/infra/awsclient"
@@ -32,6 +34,7 @@ import (
 const motoEndpoint = "http://localhost:4566"
 
 const integrationAccountName = "local"
+const integrationAccountID = "123456789012"
 
 func configureLocalAccount(t *testing.T) {
 	t.Helper()
@@ -45,6 +48,27 @@ func configureLocalAccount(t *testing.T) {
 
 func accountVariables() map[string]any {
 	return map[string]any{"account": integrationAccountName}
+}
+
+// validIntegrationDeploymentPlan returns the smallest structurally valid plan
+// for tests that need durable deployment state but do not execute its resource.
+func validIntegrationDeploymentPlan(deploymentKey, workspaceName string) orchestrator.DeploymentPlan {
+	resourceName := "state-" + deploymentKey
+	spec := json.RawMessage(fmt.Sprintf(`{
+		"apiVersion":"praxis.io/alpha",
+		"kind":"S3Bucket",
+		"metadata":{"name":%q},
+		"spec":{"account":%q,"region":"us-east-1","bucketName":%q}
+	}`, resourceName, integrationAccountName, resourceName))
+	return orchestrator.DeploymentPlan{
+		Key: deploymentKey, Account: integrationAccountName, AccountID: integrationAccountID,
+		Workspace: workspaceName, CreatedAt: time.Now().UTC(),
+		Resources: []orchestrator.PlanResource{{
+			Name: resourceName, Kind: "S3Bucket", DriverService: "S3Bucket",
+			Account: integrationAccountName, AccountID: integrationAccountID,
+			Key: integrationAccountID + "~us-east-1~" + resourceName, Spec: spec,
+		}},
+	}
 }
 
 func provisionRequest(t testing.TB, spec any) types.ProvisionRequest {

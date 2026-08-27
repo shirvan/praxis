@@ -59,7 +59,10 @@ console, or to diagnose why a resource is in Error status.
 				return reconcileDeployment(flags, client, ctx, key, force)
 			}
 
-			key = flags.resolveResourceKey(kind, key)
+			key, err = flags.resolveScopedResourceKey(ctx, client, kind, key)
+			if err != nil {
+				return err
+			}
 
 			result, err := client.ReconcileResource(ctx, kind, key)
 			if err != nil {
@@ -94,6 +97,7 @@ console, or to diagnose why a resource is in Error status.
 		},
 	}
 	cmd.Flags().BoolVar(&force, "force", false, "Include pending, skipped, deleted, or orphaned resources when reconciling a deployment")
+	cmd.Flags().StringVar(&flags.account, "account", flags.account, "AWS account name for direct resource lookup (env: PRAXIS_ACCOUNT)")
 
 	return cmd
 }

@@ -321,6 +321,8 @@ func (s *executionState) publicResources() []types.DeploymentResource {
 		resources = append(resources, types.DeploymentResource{
 			Name:       name,
 			Kind:       planResource.Kind,
+			Account:    planResource.Account,
+			AccountID:  planResource.AccountID,
 			Key:        planResource.Key,
 			Status:     s.statuses[name],
 			Outputs:    s.outputs[name],
@@ -397,6 +399,8 @@ func graphFromPlanResources(resources []PlanResource) (*dag.Graph, error) {
 		nodes = append(nodes, &types.ResourceNode{
 			Name:         resources[i].Name,
 			Kind:         resources[i].Kind,
+			Account:      resources[i].Account,
+			AccountID:    resources[i].AccountID,
 			Key:          resources[i].Key,
 			Spec:         spec,
 			Dependencies: resources[i].Dependencies,
@@ -404,6 +408,13 @@ func graphFromPlanResources(resources []PlanResource) (*dag.Graph, error) {
 		})
 	}
 	return dag.NewGraph(nodes)
+}
+
+func resourceAccount(resource PlanResource, plan DeploymentPlan) string {
+	if resource.Account != "" {
+		return resource.Account
+	}
+	return plan.Account
 }
 
 // planResourcesFromState reconstructs PlanResource slices from an existing
@@ -426,6 +437,8 @@ func planResourcesFromState(state *DeploymentState) []PlanResource {
 		resources = append(resources, PlanResource{
 			Name:         resource.Name,
 			Kind:         resource.Kind,
+			Account:      resource.Account,
+			AccountID:    resource.AccountID,
 			Key:          resource.Key,
 			Dependencies: append([]string(nil), resource.DependsOn...),
 			Lifecycle:    resource.Lifecycle,
@@ -550,21 +563,54 @@ func removeResourceIndexByDeployment(ctx restate.Context, deploymentKey string) 
 	return err
 }
 
-// upsertResourceEventOwner registers a resource key → deployment mapping in
-// the ResourceEventOwner bridge so drift events can be routed.
-func upsertResourceEventOwner(ctx restate.Context, resourceKey string, owner eventing.ResourceEventOwner) error {
-	_, err := restate.WithRequestType[eventing.ResourceEventOwner, restate.Void](
-		restate.Object[restate.Void](ctx, eventing.ResourceEventOwnerServiceName, resourceKey, "Upsert"),
+func claimResourceOwner(ctx restate.Context, owner eventing.ResourceEventOwner) (eventing.ResourceOwnerClaimResult, error) {
+	identityKey, err := eventing.ResourceIdentityKey(owner.ResourceKind, owner.ResourceKey)
+	if err != nil {
+		return eventing.ResourceOwnerClaimResult{}, err
+	}
+	return restate.Object[eventing.ResourceOwnerClaimResult](
+		ctx, eventing.ResourceEventOwnerServiceName, identityKey, "Claim",
 	).Request(owner)
+}
+
+func restoreResourceOwner(
+	ctx restate.Context,
+	expected eventing.ResourceEventOwner,
+	previous *eventing.ResourceEventOwner,
+) error {
+	identityKey, err := eventing.ResourceIdentityKey(expected.ResourceKind, expected.ResourceKey)
+	if err != nil {
+		return err
+	}
+	_, err = restate.WithRequestType[eventing.ResourceOwnerRestoreRequest, restate.Void](
+		restate.Object[restate.Void](ctx, eventing.ResourceEventOwnerServiceName, identityKey, "Restore"),
+	).Request(eventing.ResourceOwnerRestoreRequest{Expected: expected, Previous: previous})
 	return err
 }
 
-// deleteResourceEventOwner removes a resource key's ownership mapping,
-// called when a resource is deleted from a deployment.
-func deleteResourceEventOwner(ctx restate.Context, resourceKey string) error {
-	_, err := restate.WithRequestType[restate.Void, restate.Void](
-		restate.Object[restate.Void](ctx, eventing.ResourceEventOwnerServiceName, resourceKey, "Delete"),
-	).Request(restate.Void{})
+func transferResourceOwner(
+	ctx restate.Context,
+	from eventing.ResourceEventOwner,
+	to eventing.ResourceEventOwner,
+) error {
+	identityKey, err := eventing.ResourceIdentityKey(from.ResourceKind, from.ResourceKey)
+	if err != nil {
+		return err
+	}
+	_, err = restate.WithRequestType[eventing.ResourceOwnerTransferRequest, restate.Void](
+		restate.Object[restate.Void](ctx, eventing.ResourceEventOwnerServiceName, identityKey, "Transfer"),
+	).Request(eventing.ResourceOwnerTransferRequest{From: from, To: to})
+	return err
+}
+
+func releaseResourceOwner(ctx restate.Context, expected eventing.ResourceEventOwner) error {
+	identityKey, err := eventing.ResourceIdentityKey(expected.ResourceKind, expected.ResourceKey)
+	if err != nil {
+		return err
+	}
+	_, err = restate.WithRequestType[eventing.ResourceEventOwner, restate.Void](
+		restate.Object[restate.Void](ctx, eventing.ResourceEventOwnerServiceName, identityKey, "Release"),
+	).Request(expected)
 	return err
 }
 
@@ -614,7 +660,7 @@ func EmitDeploymentCloudEventBestEffort(ctx restate.Context, event cloudevents.E
 	}
 }
 
-// EmitCloudEventBestEffort is the fire-and-forget counterpart to EmitCloudEvent.
+// EmitCloudEventBestEffort is the error-swallowing counterpart to EmitCloudEvent.
 func EmitCloudEventBestEffort(ctx restate.Context, event cloudevents.Event) {
 	if err := EmitCloudEvent(ctx, event); err != nil {
 		ctx.Log().Warn("event emission failed; continuing", "type", event.Type(), "error", err)

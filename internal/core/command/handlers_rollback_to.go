@@ -75,6 +75,7 @@ func (s *PraxisCommandService) RollbackTo(ctx restate.Context, req types.Rollbac
 		ctx,
 		key,
 		snapshot.Account,
+		snapshot.AccountID,
 		snapshot.Workspace,
 		snapshot.Variables,
 		snapshot.Resources,

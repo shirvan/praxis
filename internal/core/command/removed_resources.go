@@ -16,14 +16,18 @@ func missingDeploymentResources(existing *orchestrator.DeploymentState, desired 
 		return nil
 	}
 
-	desiredNames := make(map[string]bool, len(desired))
+	desiredByName := make(map[string]orchestrator.PlanResource, len(desired))
 	for i := range desired {
-		desiredNames[desired[i].Name] = true
+		desiredByName[desired[i].Name] = desired[i]
 	}
 
 	missingByName := make(map[string]orchestrator.ResourceState)
 	for name, resource := range existing.Resources {
-		if resource == nil || desiredNames[name] {
+		if resource == nil {
+			continue
+		}
+		if replacement, exists := desiredByName[name]; exists &&
+			replacement.Kind == resource.Kind && replacement.Key == resource.Key {
 			continue
 		}
 		dependsOn := append([]string(nil), resource.DependsOn...)
@@ -31,6 +35,8 @@ func missingDeploymentResources(existing *orchestrator.DeploymentState, desired 
 		missingByName[name] = orchestrator.ResourceState{
 			Name:          resource.Name,
 			Kind:          resource.Kind,
+			Account:       resource.Account,
+			AccountID:     resource.AccountID,
 			DriverService: resource.DriverService,
 			Key:           resource.Key,
 			DependsOn:     dependsOn,
@@ -93,6 +99,12 @@ func (s *PraxisCommandService) cleanupMissingResources(
 				return err
 			}
 			continue
+		}
+		if resource.Lifecycle != nil && resource.Lifecycle.PreventDestroy {
+			return restate.TerminalError(fmt.Errorf(
+				"resource %s has lifecycle.preventDestroy enabled; refusing to remove or replace it",
+				resource.Name,
+			), 409)
 		}
 
 		adapter, err := s.providers.Get(resource.Kind)

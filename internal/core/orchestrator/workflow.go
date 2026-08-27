@@ -321,7 +321,7 @@ func (w *DeploymentWorkflow) Run(ctx restate.WorkflowContext, plan DeploymentPla
 						observeErr    error
 					)
 					if observer, ok := adapter.(provider.Observer); ok {
-						observeResult, observeErr = observer.Observe(ctx, resource.Key, plan.Account, decodedSpec)
+						observeResult, observeErr = observer.Observe(ctx, resource.Key, resourceAccount(resource, plan), decodedSpec)
 					} else {
 						observeResult, observeErr = provider.ObserveStoredState(ctx, adapter, resource.Key, decodedSpec)
 					}
@@ -353,6 +353,8 @@ func (w *DeploymentWorkflow) Run(ctx restate.WorkflowContext, plan DeploymentPla
 						if err := upsertResourceIndex(ctx, ResourceIndexEntry{
 							Kind:          resource.Kind,
 							Key:           resource.Key,
+							Account:       resource.Account,
+							AccountID:     resource.AccountID,
 							DeploymentKey: plan.Key,
 							ResourceName:  name,
 							Workspace:     plan.Workspace,
@@ -441,7 +443,7 @@ func (w *DeploymentWorkflow) Run(ctx restate.WorkflowContext, plan DeploymentPla
 					continue
 				}
 
-				invocation, err := adapter.Provision(ctx, resource.Key, plan.Account, decodedSpec, types.NormalizeLifecyclePolicy(resource.Lifecycle))
+				invocation, err := adapter.Provision(ctx, resource.Key, resourceAccount(resource, plan), decodedSpec, types.NormalizeLifecyclePolicy(resource.Lifecycle))
 				if err != nil {
 					if err := w.recordApplyFailure(ctx, plan.Key, plan.Workspace, state.Generation, exec, schedule, name, resource.Kind, fmt.Sprintf("failed to dispatch driver call: %v", err)); err != nil {
 						return DeploymentResult{}, err
@@ -668,7 +670,7 @@ func (w *DeploymentWorkflow) Run(ctx restate.WorkflowContext, plan DeploymentPla
 					continue
 				}
 
-				reProvInvocation, provErr := adapter.Provision(ctx, resource.Key, plan.Account, decodedSpec, types.NormalizeLifecyclePolicy(resource.Lifecycle))
+				reProvInvocation, provErr := adapter.Provision(ctx, resource.Key, resourceAccount(resource, plan), decodedSpec, types.NormalizeLifecyclePolicy(resource.Lifecycle))
 				if provErr != nil {
 					if recErr := w.recordApplyFailure(ctx, plan.Key, plan.Workspace, state.Generation, exec, schedule, resourceName, resource.Kind,
 						fmt.Sprintf("auto-replace re-provision dispatch failed: %v", provErr)); recErr != nil {
@@ -756,6 +758,8 @@ func (w *DeploymentWorkflow) Run(ctx restate.WorkflowContext, plan DeploymentPla
 		if err := upsertResourceIndex(ctx, ResourceIndexEntry{
 			Kind:          resource.Kind,
 			Key:           resource.Key,
+			Account:       resource.Account,
+			AccountID:     resource.AccountID,
 			DeploymentKey: plan.Key,
 			ResourceName:  resourceName,
 			Workspace:     plan.Workspace,
@@ -838,6 +842,8 @@ func (w *DeploymentWorkflow) Run(ctx restate.WorkflowContext, plan DeploymentPla
 		if err := upsertResourceIndex(ctx, ResourceIndexEntry{
 			Kind:          resource.Kind,
 			Key:           resource.Key,
+			Account:       resource.Account,
+			AccountID:     resource.AccountID,
 			DeploymentKey: plan.Key,
 			ResourceName:  name,
 			Workspace:     plan.Workspace,

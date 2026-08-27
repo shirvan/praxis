@@ -7,7 +7,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/shirvan/praxis/internal/core/authservice"
 	"github.com/shirvan/praxis/internal/core/dag"
+	"github.com/shirvan/praxis/internal/core/provider"
 	"github.com/shirvan/praxis/internal/core/resolver"
 	"github.com/shirvan/praxis/internal/core/template"
 	"github.com/shirvan/praxis/pkg/types"
@@ -194,6 +196,59 @@ func TestPlanResourcesFromGraph_PreservesLifecycle(t *testing.T) {
 	require.Len(t, resources, 1)
 	require.NotNil(t, resources[0].Lifecycle)
 	assert.True(t, resources[0].Lifecycle.PreventDestroy)
+}
+
+func TestBuildResourceNodes_UsesStableAccountScope(t *testing.T) {
+	service := &PraxisCommandService{providers: provider.NewRegistry(nil)}
+	specs := map[string]json.RawMessage{
+		"bucket": json.RawMessage(`{"apiVersion":"praxis.io/alpha","kind":"S3Bucket","metadata":{"name":"assets"},"spec":{"bucketName":"assets","region":"us-east-1"}}`),
+	}
+	nodes, err := service.buildResourceNodes(specs, map[string]authservice.AccountIdentity{
+		"bucket": {Alias: "prod", AccountID: "123456789012"},
+	})
+	require.NoError(t, err)
+	require.Len(t, nodes, 1)
+	assert.Equal(t, "prod", nodes[0].Account)
+	assert.Equal(t, "123456789012", nodes[0].AccountID)
+	assert.Equal(t, "123456789012~assets", nodes[0].Key)
+
+	graph, err := dag.NewGraph(nodes)
+	require.NoError(t, err)
+	resources := planResourcesFromGraph(nodes, graph)
+	require.Len(t, resources, 1)
+	assert.Equal(t, nodes[0].Account, resources[0].Account)
+	assert.Equal(t, nodes[0].AccountID, resources[0].AccountID)
+}
+
+func TestBuildResourceNodes_RejectsDuplicateIdentityAcrossAliases(t *testing.T) {
+	service := &PraxisCommandService{providers: provider.NewRegistry(nil)}
+	doc := json.RawMessage(`{"apiVersion":"praxis.io/alpha","kind":"S3Bucket","metadata":{"name":"assets"},"spec":{"bucketName":"assets","region":"us-east-1"}}`)
+	_, err := service.buildResourceNodes(
+		map[string]json.RawMessage{"first": doc, "second": doc},
+		map[string]authservice.AccountIdentity{
+			"first":  {Alias: "prod", AccountID: "123456789012"},
+			"second": {Alias: "prod-admin", AccountID: "123456789012"},
+		},
+	)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "same managed identity")
+	assert.Contains(t, err.Error(), "first")
+	assert.Contains(t, err.Error(), "second")
+}
+
+func TestBuildResourceNodes_AllowsSameProviderKeyInDifferentAccounts(t *testing.T) {
+	service := &PraxisCommandService{providers: provider.NewRegistry(nil)}
+	doc := json.RawMessage(`{"apiVersion":"praxis.io/alpha","kind":"S3Bucket","metadata":{"name":"assets"},"spec":{"bucketName":"assets","region":"us-east-1"}}`)
+	nodes, err := service.buildResourceNodes(
+		map[string]json.RawMessage{"first": doc, "second": doc},
+		map[string]authservice.AccountIdentity{
+			"first":  {Alias: "prod", AccountID: "123456789012"},
+			"second": {Alias: "staging", AccountID: "210987654321"},
+		},
+	)
+	require.NoError(t, err)
+	require.Len(t, nodes, 2)
+	assert.NotEqual(t, nodes[0].Key, nodes[1].Key)
 }
 
 func TestFilterIgnoredFields_ExactMatch(t *testing.T) {

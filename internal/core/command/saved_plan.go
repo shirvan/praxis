@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"maps"
 	"os"
+	"time"
 
 	"github.com/shirvan/praxis/pkg/types"
 )
@@ -28,6 +29,7 @@ func executionPlanFromCompiled(
 	plan := &types.ExecutionPlan{
 		DeploymentKey: deploymentKey,
 		Account:       account,
+		AccountID:     compiled.AccountID,
 		Workspace:     workspace,
 		Variables:     cloneAnyMap(variables),
 		TemplatePath:  compiled.TemplatePath,
@@ -39,6 +41,8 @@ func executionPlanFromCompiled(
 		plan.Resources = append(plan.Resources, types.ExecutionPlanResource{
 			Name:          resource.Name,
 			Kind:          resource.Kind,
+			Account:       resource.Account,
+			AccountID:     resource.AccountID,
 			DriverService: resource.DriverService,
 			Key:           resource.Key,
 			Spec:          append(json.RawMessage(nil), resource.Spec...),
@@ -59,13 +63,39 @@ func ComputeSavedPlanHash(plan types.ExecutionPlan) (string, error) {
 	return hex.EncodeToString(hash[:]), nil
 }
 
-func SignSavedPlanHash(contentHash string, signingKey []byte) string {
+type savedPlanSignaturePayload struct {
+	Version      string              `json:"version"`
+	Plan         types.ExecutionPlan `json:"plan"`
+	Diff         *types.PlanResult   `json:"diff,omitempty"`
+	ContentHash  string              `json:"contentHash"`
+	CreatedAt    time.Time           `json:"createdAt"`
+	TemplateHash string              `json:"templateHash,omitempty"`
+}
+
+// SignSavedPlan authenticates every envelope field that can affect execution,
+// freshness checks, source-parity checks, or the diff shown for confirmation.
+func SignSavedPlan(saved types.SavedPlan, signingKey []byte) (string, error) {
+	payload := savedPlanSignaturePayload{
+		Version:      saved.Version,
+		Plan:         saved.Plan,
+		Diff:         saved.Diff,
+		ContentHash:  saved.ContentHash,
+		CreatedAt:    saved.CreatedAt,
+		TemplateHash: saved.TemplateHash,
+	}
+	encoded, err := json.Marshal(payload)
+	if err != nil {
+		return "", fmt.Errorf("marshal saved plan signature payload: %w", err)
+	}
 	mac := hmac.New(sha256.New, signingKey)
-	_, _ = mac.Write([]byte(contentHash))
-	return hex.EncodeToString(mac.Sum(nil))
+	_, _ = mac.Write(encoded)
+	return hex.EncodeToString(mac.Sum(nil)), nil
 }
 
 func VerifySavedPlan(saved types.SavedPlan, signingKey []byte) error {
+	if saved.Version != SavedPlanVersion {
+		return fmt.Errorf("unsupported saved plan version %q; expected %q", saved.Version, SavedPlanVersion)
+	}
 	hash, err := ComputeSavedPlanHash(saved.Plan)
 	if err != nil {
 		return err
@@ -85,7 +115,15 @@ func VerifySavedPlan(saved types.SavedPlan, signingKey []byte) error {
 	if len(signingKey) == 0 {
 		return fmt.Errorf("saved plan is signed but no signing key was provided")
 	}
-	if expected := SignSavedPlanHash(saved.ContentHash, signingKey); !hmac.Equal([]byte(expected), []byte(saved.Signature)) {
+	decodedSignature, err := hex.DecodeString(saved.Signature)
+	if err != nil || len(decodedSignature) != sha256.Size {
+		return fmt.Errorf("saved plan signature is malformed")
+	}
+	expected, err := SignSavedPlan(saved, signingKey)
+	if err != nil {
+		return err
+	}
+	if !hmac.Equal([]byte(expected), []byte(saved.Signature)) {
 		return fmt.Errorf("saved plan signature verification failed")
 	}
 	return nil
@@ -101,8 +139,22 @@ func WriteSavedPlanFile(path string, saved types.SavedPlan) error {
 	if err != nil {
 		return fmt.Errorf("marshal saved plan: %w", err)
 	}
-	if err := os.WriteFile(path, encoded, 0o600); err != nil {
+	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600) //nolint:gosec // user-selected output path
+	if err != nil {
 		return fmt.Errorf("write saved plan %q: %w", path, err)
+	}
+	// OpenFile's mode does not narrow an existing file. Apply the invariant
+	// before writing any sensitive execution material.
+	if err := file.Chmod(0o600); err != nil {
+		_ = file.Close()
+		return fmt.Errorf("secure saved plan %q: %w", path, err)
+	}
+	if _, err := file.Write(encoded); err != nil {
+		_ = file.Close()
+		return fmt.Errorf("write saved plan %q: %w", path, err)
+	}
+	if err := file.Close(); err != nil {
+		return fmt.Errorf("close saved plan %q: %w", path, err)
 	}
 	return nil
 }

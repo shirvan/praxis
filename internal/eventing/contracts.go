@@ -13,9 +13,16 @@
 // deployment context before routing them.
 package eventing
 
+import (
+	"encoding/base64"
+	"fmt"
+	"strings"
+)
+
 const (
 	// ResourceEventOwnerServiceName is the Restate Virtual Object name for the
-	// service that tracks resource → deployment ownership. Keyed by resource key.
+	// service that tracks resource → deployment ownership. Keyed by a collision-
+	// free encoding of resource kind and account-scoped driver key.
 	ResourceEventOwnerServiceName = "ResourceEventOwner"
 
 	// ResourceEventBridgeServiceName is the Restate service that receives drift
@@ -44,8 +51,8 @@ const (
 // stores one of these per resource key so it can enrich drift events with
 // deployment context before routing to notification sinks.
 type ResourceEventOwner struct {
-	// ResourceKey is the canonical Restate Virtual Object key for the driver
-	// instance (e.g., "my-workspace~my-bucket").
+	// ResourceKey is the account-scoped Restate Virtual Object key for the
+	// driver instance (e.g., "123456789012~us-east-1~my-bucket").
 	ResourceKey string `json:"resourceKey,omitempty"`
 
 	// StreamKey is the deployment stream identifier that owns this resource.
@@ -64,6 +71,47 @@ type ResourceEventOwner struct {
 
 	// ResourceKind is the driver type (e.g., "S3Bucket", "SecurityGroup").
 	ResourceKind string `json:"resourceKind"`
+}
+
+// ResourceOwnerClaimResult records the previous value replaced by a successful
+// claim. Callers use it to restore already-acquired claims if a later resource
+// in the same deployment plan conflicts.
+type ResourceOwnerClaimResult struct {
+	Changed  bool                `json:"changed"`
+	Previous *ResourceEventOwner `json:"previous,omitempty"`
+}
+
+// ResourceOwnerRestoreRequest conditionally restores a claim's previous value.
+// Expected must still own the identity; this prevents rollback from clearing a
+// claim that has since been transferred.
+type ResourceOwnerRestoreRequest struct {
+	Expected ResourceEventOwner  `json:"expected"`
+	Previous *ResourceEventOwner `json:"previous,omitempty"`
+}
+
+// ResourceOwnerTransferRequest atomically changes the logical owner of one
+// resource identity. The resource kind and key must remain unchanged.
+type ResourceOwnerTransferRequest struct {
+	From ResourceEventOwner `json:"from"`
+	To   ResourceEventOwner `json:"to"`
+}
+
+// ResourceIdentityKey returns the Restate key for the ownership object. The
+// driver key is base64url encoded because custom keys may themselves contain
+// the canonical '~' separator.
+func ResourceIdentityKey(resourceKind, resourceKey string) (string, error) {
+	resourceKind = strings.TrimSpace(resourceKind)
+	resourceKey = strings.TrimSpace(resourceKey)
+	if resourceKind == "" {
+		return "", fmt.Errorf("resource kind is required")
+	}
+	if strings.Contains(resourceKind, "~") {
+		return "", fmt.Errorf("resource kind %q cannot contain %q", resourceKind, "~")
+	}
+	if resourceKey == "" {
+		return "", fmt.Errorf("resource key is required")
+	}
+	return resourceKind + "~" + base64.RawURLEncoding.EncodeToString([]byte(resourceKey)), nil
 }
 
 // DriftReportRequest is the payload sent by drivers to the ResourceEventBridge

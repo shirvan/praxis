@@ -25,7 +25,8 @@ func TestBuildAWSConfig_SetsEndpoint(t *testing.T) {
 func TestBuildResponse(t *testing.T) {
 	cached := &CachedCredential{AccessKeyID: "key", SecretAccessKey: "secret", SessionToken: "token", ExpiresAt: "2025-01-01T00:00:00Z"}
 	cfg := AccountConfig{Region: "us-east-1", EndpointURL: "http://localhost:4566"}
-	resp := buildResponse(cached, cfg)
+	resp := buildResponse(cached, cfg, "123456789012")
+	assert.Equal(t, "123456789012", resp.AccountID)
 	assert.Equal(t, "key", resp.AccessKeyID)
 	assert.Equal(t, "secret", resp.SecretAccessKey)
 	assert.Equal(t, "token", resp.SessionToken)

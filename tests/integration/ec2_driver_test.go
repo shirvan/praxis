@@ -4,6 +4,7 @@ package integration
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
@@ -359,15 +360,38 @@ func TestEC2Reconcile_EmitsExternalDeleteEvent(t *testing.T) {
 	client, ec2Client := setupEC2Driver(t)
 	name := uniqueInstanceName(t)
 	subnetId := getDefaultSubnetId(t, ec2Client)
-	key := fmt.Sprintf("us-east-1~%s", name)
+	providerKey := fmt.Sprintf("us-east-1~%s", name)
+	key := integrationAccountID + "~" + providerKey
 	streamKey := "dep-ec2-external-delete-" + name
-	_, err := ingress.Object[orchestrator.DeploymentPlan, int64](
+	lifecycle := types.NormalizeLifecyclePolicy(&types.LifecyclePolicy{
+		Recovery: &types.RecoveryPolicy{Mode: types.RecoveryModeManual},
+	})
+	desired := ec2.EC2InstanceSpec{
+		Account:      integrationAccountName,
+		Region:       "us-east-1",
+		ImageId:      "ami-0123456789abcdef0",
+		InstanceType: "t3.micro",
+		SubnetId:     subnetId,
+		ManagedKey:   key,
+		Tags:         map[string]string{"Name": name},
+	}
+	spec, err := json.Marshal(map[string]any{
+		"apiVersion": "praxis.io/alpha",
+		"kind":       ec2.ServiceName,
+		"metadata":   map[string]any{"name": name},
+		"spec":       desired,
+		"lifecycle":  lifecycle,
+	})
+	require.NoError(t, err)
+	_, err = ingress.Object[orchestrator.DeploymentPlan, int64](
 		client, orchestrator.DeploymentStateServiceName, streamKey, "InitDeployment",
 	).Request(t.Context(), orchestrator.DeploymentPlan{
-		Key: streamKey, Workspace: "integration", CreatedAt: time.Now().UTC(),
+		Key: streamKey, Account: integrationAccountName, AccountID: integrationAccountID,
+		Workspace: "integration", CreatedAt: time.Now().UTC(),
 		Resources: []orchestrator.PlanResource{{
 			Name: name, Kind: ec2.ServiceName, DriverService: ec2.ServiceName, Key: key,
-			Lifecycle: &types.LifecyclePolicy{Recovery: &types.RecoveryPolicy{Mode: types.RecoveryModeManual}},
+			Account: integrationAccountName, AccountID: integrationAccountID,
+			Spec: spec, Lifecycle: &lifecycle,
 		}},
 	})
 	require.NoError(t, err)
@@ -378,15 +402,7 @@ func TestEC2Reconcile_EmitsExternalDeleteEvent(t *testing.T) {
 
 	outputs, err := ingress.Object[types.ProvisionRequest, ec2.EC2InstanceOutputs](
 		client, "EC2Instance", key, "Provision",
-	).Request(t.Context(), provisionRequest(t, ec2.EC2InstanceSpec{
-		Account:      integrationAccountName,
-		Region:       "us-east-1",
-		ImageId:      "ami-0123456789abcdef0",
-		InstanceType: "t3.micro",
-		SubnetId:     subnetId,
-		ManagedKey:   key,
-		Tags:         map[string]string{"Name": name},
-	}))
+	).Request(t.Context(), provisionRequest(t, desired))
 	require.NoError(t, err)
 
 	_, err = ec2Client.TerminateInstances(context.Background(), &ec2sdk.TerminateInstancesInput{InstanceIds: []string{outputs.InstanceId}})

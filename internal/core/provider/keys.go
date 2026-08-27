@@ -60,3 +60,42 @@ func ValidateKeyPart(label, value string) error {
 	}
 	return nil
 }
+
+// ScopeKey prefixes an adapter-owned provider key with the stable AWS account
+// ID. Adapters continue to build the shortest natural provider key; Core owns
+// account scoping because aliases and deployment defaults are coordination
+// concerns, not driver concerns.
+func ScopeKey(accountID, providerKey string) (string, error) {
+	accountID = strings.TrimSpace(accountID)
+	if !isAWSAccountID(accountID) {
+		return "", fmt.Errorf("AWS account ID %q must be exactly 12 digits", accountID)
+	}
+	providerKey = strings.TrimSpace(providerKey)
+	if providerKey == "" {
+		return "", fmt.Errorf("provider resource key is required")
+	}
+	return JoinKey(accountID, providerKey), nil
+}
+
+// SplitScopedKey separates the account scope from an adapter-owned provider
+// key. Only the first separator is significant because custom provider keys
+// may contain additional separators.
+func SplitScopedKey(key string) (accountID, providerKey string, err error) {
+	accountID, providerKey, ok := strings.Cut(strings.TrimSpace(key), KeySeparator)
+	if !ok || !isAWSAccountID(accountID) || strings.TrimSpace(providerKey) == "" {
+		return "", "", fmt.Errorf("resource key %q is not account-scoped", key)
+	}
+	return accountID, providerKey, nil
+}
+
+func isAWSAccountID(value string) bool {
+	if len(value) != 12 {
+		return false
+	}
+	for _, ch := range value {
+		if ch < '0' || ch > '9' {
+			return false
+		}
+	}
+	return true
+}

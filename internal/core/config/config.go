@@ -12,6 +12,8 @@ package config
 
 import (
 	"os"
+	"strings"
+	"time"
 
 	"github.com/shirvan/praxis/internal/core/auth"
 )
@@ -31,6 +33,11 @@ type Config struct {
 	// PRAXIS_RESTATE_ENDPOINT — default: "http://localhost:8080"
 	RestateEndpoint string
 
+	// RestateIdentityKeys contains the public keys accepted for signed Restate
+	// service invocations. When empty, request identity validation is disabled.
+	// PRAXIS_RESTATE_IDENTITY_KEYS — comma- or whitespace-separated public keys.
+	RestateIdentityKeys []string
+
 	// SchemaDir is the path to the CUE base template schemas.
 	// PRAXIS_SCHEMA_DIR — default: "./schemas"
 	SchemaDir string
@@ -38,6 +45,15 @@ type Config struct {
 	// PolicyDir seeds global policy files during startup when set.
 	// PRAXIS_POLICY_DIR — default: "" (disabled)
 	PolicyDir string
+
+	// PlanSigningKey authenticates saved-plan envelopes at the Core boundary.
+	// PRAXIS_PLAN_SIGNING_KEY — no default; ApplySavedPlan is disabled until a
+	// key of at least 32 bytes is configured.
+	PlanSigningKey string
+
+	// SavedPlanMaxAge is the server-enforced replay window for signed plans.
+	// PRAXIS_SAVED_PLAN_MAX_AGE — default: "1h".
+	SavedPlanMaxAge time.Duration
 }
 
 // Load reads configuration from environment variables with sensible defaults.
@@ -45,11 +61,32 @@ type Config struct {
 // Missing or empty env vars fall back to the defaults documented on each Config field.
 func Load() Config {
 	return Config{
-		ListenAddr:      envOr("PRAXIS_LISTEN_ADDR", "0.0.0.0:9080"),
-		RestateEndpoint: envOr("PRAXIS_RESTATE_ENDPOINT", "http://localhost:8080"),
-		SchemaDir:       envOr("PRAXIS_SCHEMA_DIR", "./schemas"),
-		PolicyDir:       os.Getenv("PRAXIS_POLICY_DIR"),
+		ListenAddr:          envOr("PRAXIS_LISTEN_ADDR", "0.0.0.0:9080"),
+		RestateEndpoint:     envOr("PRAXIS_RESTATE_ENDPOINT", "http://localhost:8080"),
+		RestateIdentityKeys: splitEnv("PRAXIS_RESTATE_IDENTITY_KEYS"),
+		SchemaDir:           envOr("PRAXIS_SCHEMA_DIR", "./schemas"),
+		PolicyDir:           os.Getenv("PRAXIS_POLICY_DIR"),
+		PlanSigningKey:      os.Getenv("PRAXIS_PLAN_SIGNING_KEY"),
+		SavedPlanMaxAge:     durationEnvOr("PRAXIS_SAVED_PLAN_MAX_AGE", time.Hour),
 	}
+}
+
+func splitEnv(key string) []string {
+	return strings.FieldsFunc(os.Getenv(key), func(r rune) bool {
+		return r == ',' || r == ' ' || r == '\t' || r == '\r' || r == '\n'
+	})
+}
+
+func durationEnvOr(key string, fallback time.Duration) time.Duration {
+	raw := os.Getenv(key)
+	if raw == "" {
+		return fallback
+	}
+	parsed, err := time.ParseDuration(raw)
+	if err != nil || parsed <= 0 {
+		return fallback
+	}
+	return parsed
 }
 
 // Auth returns the configured account registry for AWS access.

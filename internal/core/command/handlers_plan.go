@@ -81,9 +81,14 @@ func (s *PraxisCommandService) Plan(ctx restate.Context, req PlanRequest) (PlanR
 		}
 	}
 
+	var executionPlan *types.ExecutionPlan
+	if req.ExportExecutionPlan {
+		executionPlan = executionPlanFromCompiled(compiled, deploymentKey, account, req.Workspace, mergedVars, req.Targets)
+	}
+
 	return PlanResponse{
 		Plan:          plan,
-		ExecutionPlan: executionPlanFromCompiled(compiled, deploymentKey, account, req.Workspace, mergedVars, req.Targets),
+		ExecutionPlan: executionPlan,
 		Rendered:      compiled.Rendered,
 		TemplateHash:  compiled.TemplateHash,
 		DataSources:   compiled.DataSources,

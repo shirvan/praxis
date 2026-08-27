@@ -37,6 +37,13 @@ type (
 	// ImportResponse returns the canonical resource key, resolved status,
 	// and outputs after a successful import.
 	ImportResponse = types.ImportResponse
+	// ResolveResourceKeyRequest scopes a provider-native key to a verified AWS
+	// account identity for direct driver read/reconcile/delete operations.
+	ResolveResourceKeyRequest  = types.ResolveResourceKeyRequest
+	ResolveResourceKeyResponse = types.ResolveResourceKeyResponse
+	// DeleteResourceRequest identifies a standalone imported resource to delete
+	// through the ownership-serialized command path.
+	DeleteResourceRequest = types.DeleteResourceRequest
 
 	// --- Template registry ---
 

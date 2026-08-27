@@ -31,6 +31,8 @@ func (ResourceIndex) ServiceName() string {
 type ResourceIndexEntry struct {
 	Kind          string    `json:"kind"`
 	Key           string    `json:"key"`
+	Account       string    `json:"account,omitempty"`
+	AccountID     string    `json:"accountId,omitempty"`
 	DeploymentKey string    `json:"deploymentKey"`
 	ResourceName  string    `json:"resourceName"`
 	Workspace     string    `json:"workspace,omitempty"`
@@ -94,8 +96,8 @@ func (ResourceIndex) RemoveByDeployment(ctx restate.ObjectContext, deploymentKey
 	if entries == nil {
 		return nil
 	}
-	for key, entry := range entries {
-		if entry.DeploymentKey == deploymentKey {
+	for key := range entries {
+		if entries[key].DeploymentKey == deploymentKey {
 			delete(entries, key)
 		}
 	}

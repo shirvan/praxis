@@ -15,6 +15,7 @@ package orchestrator
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -60,7 +61,40 @@ func planSnapshotKey(generation int64) string {
 	return fmt.Sprintf("plan-gen-%d", generation)
 }
 
+func planResourceOwner(
+	deploymentKey string,
+	workspace string,
+	generation int64,
+	resource PlanResource,
+) eventing.ResourceEventOwner {
+	return eventing.ResourceEventOwner{
+		ResourceKey:  resource.Key,
+		StreamKey:    deploymentKey,
+		Workspace:    workspace,
+		Generation:   generation,
+		ResourceName: resource.Name,
+		ResourceKind: resource.Kind,
+	}
+}
+
+func stateResourceOwner(state *DeploymentState, resource *ResourceState) eventing.ResourceEventOwner {
+	if state == nil || resource == nil {
+		return eventing.ResourceEventOwner{}
+	}
+	return eventing.ResourceEventOwner{
+		ResourceKey:  resource.Key,
+		StreamKey:    state.Key,
+		Workspace:    state.Workspace,
+		Generation:   state.Generation,
+		ResourceName: resource.Name,
+		ResourceKind: resource.Kind,
+	}
+}
+
 func (DeploymentStateObj) InitDeployment(ctx restate.ObjectContext, plan DeploymentPlan) (int64, error) {
+	if err := ValidateDeploymentPlan(restate.Key(ctx), plan); err != nil {
+		return 0, restate.TerminalError(err, 400)
+	}
 	existing, err := restate.Get[*DeploymentState](ctx, "state")
 	if err != nil {
 		return 0, err
@@ -111,6 +145,8 @@ func (DeploymentStateObj) InitDeployment(ctx restate.ObjectContext, plan Deploym
 		resources[resource.Name] = &ResourceState{
 			Name:          resource.Name,
 			Kind:          resource.Kind,
+			Account:       resource.Account,
+			AccountID:     resource.AccountID,
 			DriverService: resource.DriverService,
 			Key:           resource.Key,
 			DependsOn:     dependsOn,
@@ -120,9 +156,41 @@ func (DeploymentStateObj) InitDeployment(ctx restate.ObjectContext, plan Deploym
 		}
 	}
 
+	// Acquire every resource claim before committing deployment state. Sorting
+	// by ownership-object key ensures two overlapping plans contend on the same
+	// first identity rather than each acquiring a disjoint subset. If any claim
+	// conflicts, restore all claims changed by this initialization.
+	claimOrder := append([]PlanResource(nil), plan.Resources...)
+	sort.Slice(claimOrder, func(i, j int) bool {
+		left, _ := eventing.ResourceIdentityKey(claimOrder[i].Kind, claimOrder[i].Key)
+		right, _ := eventing.ResourceIdentityKey(claimOrder[j].Kind, claimOrder[j].Key)
+		return left < right
+	})
+	type changedClaim struct {
+		owner    eventing.ResourceEventOwner
+		previous *eventing.ResourceEventOwner
+	}
+	changed := make([]changedClaim, 0, len(claimOrder))
+	for i := range claimOrder {
+		owner := planResourceOwner(restate.Key(ctx), plan.Workspace, generation, claimOrder[i])
+		result, claimErr := claimResourceOwner(ctx, owner)
+		if claimErr != nil {
+			for j := range slices.Backward(changed) {
+				if restoreErr := restoreResourceOwner(ctx, changed[j].owner, changed[j].previous); restoreErr != nil {
+					return 0, fmt.Errorf("claim resource ownership: %w; restore prior claim: %w", claimErr, restoreErr)
+				}
+			}
+			return 0, claimErr
+		}
+		if result.Changed {
+			changed = append(changed, changedClaim{owner: owner, previous: result.Previous})
+		}
+	}
+
 	state := &DeploymentState{
 		Key:          restate.Key(ctx),
 		Account:      plan.Account,
+		AccountID:    plan.AccountID,
 		Workspace:    plan.Workspace,
 		Status:       types.DeploymentPending,
 		TemplatePath: plan.TemplatePath,
@@ -154,23 +222,17 @@ func (DeploymentStateObj) InitDeployment(ctx restate.ObjectContext, plan Deploym
 	}
 	restate.Set(ctx, "history", history)
 
-	// Register resource-event-owner mappings so that drift events reported
-	// by drivers (keyed by resource key) can be routed back to the correct
-	// deployment stream. This is the bridge between the driver world (resource
-	// keys) and the orchestrator world (deployment keys + resource names).
+	// Release stale claims from the previous generation. Conditional release
+	// prevents an old deployment snapshot from clearing a claim transferred to
+	// another owner.
 	activeKeys := make(map[string]bool, len(plan.Resources))
 	for i := range plan.Resources {
 		resource := plan.Resources[i]
-		activeKeys[resource.Key] = true
-		if err := upsertResourceEventOwner(ctx, resource.Key, eventing.ResourceEventOwner{
-			StreamKey:    plan.Key,
-			Workspace:    plan.Workspace,
-			Generation:   generation,
-			ResourceName: resource.Name,
-			ResourceKind: resource.Kind,
-		}); err != nil {
+		identityKey, err := eventing.ResourceIdentityKey(resource.Kind, resource.Key)
+		if err != nil {
 			return 0, err
 		}
+		activeKeys[identityKey] = true
 	}
 	// Clean up stale resource-event-owner mappings from the previous generation.
 	// If a resource was removed from the template between re-applies, its owner
@@ -180,10 +242,17 @@ func (DeploymentStateObj) InitDeployment(ctx restate.ObjectContext, plan Deploym
 	if existing != nil {
 		for _, name := range sortedResourceNames(existing.Resources) {
 			resource := existing.Resources[name]
-			if resource == nil || activeKeys[resource.Key] {
+			if resource == nil {
 				continue
 			}
-			if err := deleteResourceEventOwner(ctx, resource.Key); err != nil {
+			identityKey, err := eventing.ResourceIdentityKey(resource.Kind, resource.Key)
+			if err != nil {
+				return 0, err
+			}
+			if activeKeys[identityKey] {
+				continue
+			}
+			if err := releaseResourceOwner(ctx, stateResourceOwner(existing, resource)); err != nil {
 				return 0, err
 			}
 		}
@@ -283,6 +352,21 @@ func (DeploymentStateObj) Finalize(ctx restate.ObjectContext, final FinalizeRequ
 		return restate.TerminalError(fmt.Errorf("deployment %q not found", restate.Key(ctx)), 404)
 	}
 
+	if final.Status == types.DeploymentDeleted {
+		// Release every claim before publishing Deleted. If a conditional
+		// release fails, callers must continue to see the prior lifecycle state
+		// rather than a terminal state that still owns resources.
+		for _, name := range sortedResourceNames(state.Resources) {
+			resource := state.Resources[name]
+			if resource == nil || resource.Key == "" {
+				continue
+			}
+			if err := releaseResourceOwner(ctx, stateResourceOwner(state, resource)); err != nil {
+				return err
+			}
+		}
+	}
+
 	state.Status = final.Status
 	state.Error = final.Error
 	state.UpdatedAt = final.UpdatedAt
@@ -302,18 +386,6 @@ func (DeploymentStateObj) Finalize(ctx restate.ObjectContext, final FinalizeRequ
 		}
 	}
 
-	if final.Status == types.DeploymentDeleted {
-		// Sorted order keeps the journaled delete calls deterministic on replay.
-		for _, name := range sortedResourceNames(state.Resources) {
-			resource := state.Resources[name]
-			if resource == nil || resource.Key == "" {
-				continue
-			}
-			if err := deleteResourceEventOwner(ctx, resource.Key); err != nil {
-				return err
-			}
-		}
-	}
 	return nil
 }
 
@@ -413,6 +485,7 @@ func (DeploymentStateObj) GetDetail(ctx restate.ObjectSharedContext, _ restate.V
 
 	return &types.DeploymentDetail{
 		Key:            state.Key,
+		Generation:     state.Generation,
 		Status:         state.Status,
 		Workspace:      state.Workspace,
 		TemplatePath:   state.TemplatePath,
@@ -631,8 +704,14 @@ func (DeploymentStateObj) MoveResource(ctx restate.ObjectContext, req MoveResour
 		}
 	}
 
+	fromOwner := stateResourceOwner(state, rs)
+	toOwner := fromOwner
+	toOwner.ResourceName = newName
 	now, err := currentTime(ctx)
 	if err != nil {
+		return err
+	}
+	if err := transferResourceOwner(ctx, fromOwner, toOwner); err != nil {
 		return err
 	}
 
@@ -658,15 +737,6 @@ func (DeploymentStateObj) MoveResource(ctx restate.ObjectContext, req MoveResour
 	}
 	state.UpdatedAt = now
 	restate.Set(ctx, "state", state)
-	if err := upsertResourceEventOwner(ctx, rs.Key, eventing.ResourceEventOwner{
-		StreamKey:    state.Key,
-		Workspace:    state.Workspace,
-		Generation:   state.Generation,
-		ResourceName: rs.Name,
-		ResourceKind: rs.Kind,
-	}); err != nil {
-		return err
-	}
 	// Update the resource index: remove the old name, upsert the new one.
 	if err := removeResourceIndex(ctx, state.Key, req.ResourceName); err != nil {
 		return err
@@ -674,6 +744,8 @@ func (DeploymentStateObj) MoveResource(ctx restate.ObjectContext, req MoveResour
 	if err := upsertResourceIndex(ctx, ResourceIndexEntry{
 		Kind:          rs.Kind,
 		Key:           rs.Key,
+		Account:       rs.Account,
+		AccountID:     rs.AccountID,
 		DeploymentKey: state.Key,
 		ResourceName:  newName,
 		Workspace:     state.Workspace,
@@ -683,6 +755,171 @@ func (DeploymentStateObj) MoveResource(ctx restate.ObjectContext, req MoveResour
 		return err
 	}
 	return nil
+}
+
+// TransferResource moves one resource while this source deployment remains
+// exclusively locked. The destination handler validates and commits its side,
+// including the ownership transfer, before the source record is detached.
+func (DeploymentStateObj) TransferResource(ctx restate.ObjectContext, req CrossDeploymentMoveRequest) (types.StateMvResponse, error) {
+	sourceKey := restate.Key(ctx)
+	resourceName := strings.TrimSpace(req.ResourceName)
+	destinationKey := strings.TrimSpace(req.DestDeployment)
+	newName := strings.TrimSpace(req.NewName)
+	if resourceName == "" || destinationKey == "" {
+		return types.StateMvResponse{}, restate.TerminalError(fmt.Errorf("resource name and destination deployment are required"), 400)
+	}
+	if destinationKey == sourceKey {
+		return types.StateMvResponse{}, restate.TerminalError(fmt.Errorf("cross-deployment move requires a different destination"), 400)
+	}
+	if newName == "" {
+		newName = resourceName
+	}
+
+	state, err := restate.Get[*DeploymentState](ctx, "state")
+	if err != nil {
+		return types.StateMvResponse{}, err
+	}
+	if state == nil {
+		return types.StateMvResponse{}, restate.TerminalError(fmt.Errorf("deployment %q not found", sourceKey), 404)
+	}
+	if !isTerminal(state.Status) {
+		return types.StateMvResponse{}, restate.TerminalError(fmt.Errorf("deployment %q is %s; state mv requires a terminal state (Complete, Failed, Cancelled, Deleted)", sourceKey, state.Status), 409)
+	}
+	if req.SourceGeneration <= 0 || req.SourceGeneration != state.Generation {
+		return types.StateMvResponse{}, restate.TerminalError(fmt.Errorf(
+			"source deployment %q generation changed: expected %d, found %d",
+			sourceKey, req.SourceGeneration, state.Generation,
+		), 409)
+	}
+	resource, ok := state.Resources[resourceName]
+	if !ok {
+		return types.StateMvResponse{}, restate.TerminalError(fmt.Errorf("resource %q not found in deployment %q", resourceName, sourceKey), 404)
+	}
+	now, err := currentTime(ctx)
+	if err != nil {
+		return types.StateMvResponse{}, err
+	}
+
+	moved := *resource
+	moved.Name = newName
+	moved.DependsOn = nil
+	payload := TransferredResource{
+		SourceDeployment:   sourceKey,
+		SourceWorkspace:    state.Workspace,
+		SourceGeneration:   state.Generation,
+		SourceResourceName: resourceName,
+		Resource:           moved,
+		Outputs:            state.Outputs[resourceName],
+	}
+	if _, err := restate.WithRequestType[TransferredResource, restate.Void](
+		restate.Object[restate.Void](ctx, DeploymentStateServiceName, destinationKey, "AddTransferredResource"),
+	).Request(payload); err != nil {
+		return types.StateMvResponse{}, err
+	}
+
+	delete(state.Resources, resourceName)
+	delete(state.Outputs, resourceName)
+	for _, other := range state.Resources {
+		filtered := other.DependsOn[:0]
+		for _, dependency := range other.DependsOn {
+			if dependency != resourceName {
+				filtered = append(filtered, dependency)
+			}
+		}
+		other.DependsOn = filtered
+	}
+	state.UpdatedAt = now
+	restate.Set(ctx, "state", state)
+	if err := removeResourceIndex(ctx, sourceKey, resourceName); err != nil {
+		return types.StateMvResponse{}, err
+	}
+	return types.StateMvResponse{
+		SourceDeployment: sourceKey,
+		DestDeployment:   destinationKey,
+		OldName:          resourceName,
+		NewName:          newName,
+	}, nil
+}
+
+// AddTransferredResource is the destination half of a durable state move. It
+// holds the destination lock while atomically transferring exclusive ownership
+// and storing both resource state and outputs.
+func (DeploymentStateObj) AddTransferredResource(ctx restate.ObjectContext, payload TransferredResource) error {
+	destinationKey := restate.Key(ctx)
+	if strings.TrimSpace(payload.SourceDeployment) == "" || payload.SourceDeployment == destinationKey {
+		return restate.TerminalError(fmt.Errorf("valid, distinct source deployment is required"), 400)
+	}
+	resource := payload.Resource
+	resource.Name = strings.TrimSpace(resource.Name)
+	resource.Kind = strings.TrimSpace(resource.Kind)
+	resource.Key = strings.TrimSpace(resource.Key)
+	if resource.Name == "" || resource.Kind == "" || resource.Key == "" || payload.SourceGeneration <= 0 || strings.TrimSpace(payload.SourceResourceName) == "" {
+		return restate.TerminalError(fmt.Errorf("transferred resource name, source name, kind, key, and source generation are required"), 400)
+	}
+	if len(resource.DependsOn) != 0 {
+		return restate.TerminalError(fmt.Errorf("cross-deployment resource dependencies must be cleared"), 400)
+	}
+
+	state, err := restate.Get[*DeploymentState](ctx, "state")
+	if err != nil {
+		return err
+	}
+	if state == nil {
+		return restate.TerminalError(fmt.Errorf("deployment %q not found", destinationKey), 404)
+	}
+	if !isTerminal(state.Status) {
+		return restate.TerminalError(fmt.Errorf("deployment %q is %s; state mv requires a terminal state (Complete, Failed, Cancelled, Deleted)", destinationKey, state.Status), 409)
+	}
+	if _, exists := state.Resources[resource.Name]; exists {
+		return restate.TerminalError(fmt.Errorf("resource %q already exists in deployment %q", resource.Name, destinationKey), 409)
+	}
+	now, err := currentTime(ctx)
+	if err != nil {
+		return err
+	}
+
+	fromOwner := eventing.ResourceEventOwner{
+		StreamKey:    payload.SourceDeployment,
+		Workspace:    payload.SourceWorkspace,
+		Generation:   payload.SourceGeneration,
+		ResourceName: strings.TrimSpace(payload.SourceResourceName),
+		ResourceKind: resource.Kind,
+		ResourceKey:  resource.Key,
+	}
+	toOwner := eventing.ResourceEventOwner{
+		StreamKey:    destinationKey,
+		Workspace:    state.Workspace,
+		Generation:   state.Generation,
+		ResourceName: resource.Name,
+		ResourceKind: resource.Kind,
+		ResourceKey:  resource.Key,
+	}
+	if err := transferResourceOwner(ctx, fromOwner, toOwner); err != nil {
+		return err
+	}
+	if state.Resources == nil {
+		state.Resources = make(map[string]*ResourceState)
+	}
+	if state.Outputs == nil {
+		state.Outputs = make(map[string]map[string]any)
+	}
+	state.Resources[resource.Name] = &resource
+	if payload.Outputs != nil {
+		state.Outputs[resource.Name] = payload.Outputs
+	}
+	state.UpdatedAt = now
+	restate.Set(ctx, "state", state)
+	return upsertResourceIndex(ctx, ResourceIndexEntry{
+		Kind:          resource.Kind,
+		Key:           resource.Key,
+		Account:       resource.Account,
+		AccountID:     resource.AccountID,
+		DeploymentKey: destinationKey,
+		ResourceName:  resource.Name,
+		Workspace:     state.Workspace,
+		Status:        string(resource.Status),
+		CreatedAt:     state.CreatedAt,
+	})
 }
 
 // RemoveResource detaches a resource from this deployment and returns it.
@@ -709,6 +946,9 @@ func (DeploymentStateObj) RemoveResource(ctx restate.ObjectContext, name string)
 	if err != nil {
 		return nil, err
 	}
+	if err := releaseResourceOwner(ctx, stateResourceOwner(state, rs)); err != nil {
+		return nil, err
+	}
 
 	delete(state.Resources, name)
 	delete(state.Outputs, name)
@@ -726,9 +966,6 @@ func (DeploymentStateObj) RemoveResource(ctx restate.ObjectContext, name string)
 
 	state.UpdatedAt = now
 	restate.Set(ctx, "state", state)
-	if err := deleteResourceEventOwner(ctx, rs.Key); err != nil {
-		return nil, err
-	}
 	if err := removeResourceIndex(ctx, state.Key, name); err != nil {
 		return nil, err
 	}
@@ -757,21 +994,19 @@ func (DeploymentStateObj) AddResource(ctx restate.ObjectContext, rs ResourceStat
 		return err
 	}
 
+	owner := stateResourceOwner(state, &rs)
+	_, err = claimResourceOwner(ctx, owner)
+	if err != nil {
+		return err
+	}
 	state.Resources[rs.Name] = &rs
 	state.UpdatedAt = now
 	restate.Set(ctx, "state", state)
-	if err := upsertResourceEventOwner(ctx, rs.Key, eventing.ResourceEventOwner{
-		StreamKey:    state.Key,
-		Workspace:    state.Workspace,
-		Generation:   state.Generation,
-		ResourceName: rs.Name,
-		ResourceKind: rs.Kind,
-	}); err != nil {
-		return err
-	}
 	if err := upsertResourceIndex(ctx, ResourceIndexEntry{
 		Kind:          rs.Kind,
 		Key:           rs.Key,
+		Account:       rs.Account,
+		AccountID:     rs.AccountID,
 		DeploymentKey: state.Key,
 		ResourceName:  rs.Name,
 		Workspace:     state.Workspace,
@@ -817,6 +1052,8 @@ func stateResourcesToPublic(state *DeploymentState) []types.DeploymentResource {
 		resources = append(resources, types.DeploymentResource{
 			Name:       resource.Name,
 			Kind:       resource.Kind,
+			Account:    resource.Account,
+			AccountID:  resource.AccountID,
 			Key:        resource.Key,
 			Status:     resource.Status,
 			Outputs:    state.Outputs[name],

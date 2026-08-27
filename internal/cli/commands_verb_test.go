@@ -267,19 +267,29 @@ func TestMoveCmd_SameDeployment(t *testing.T) {
 }
 
 func TestMoveCmd_CrossDeployment(t *testing.T) {
+	var workflowRequest types.StateMvRequest
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(types.StateMvResponse{
-			SourceDeployment: "source",
-			DestDeployment:   "dest",
-			OldName:          "myBucket",
-			NewName:          "newBucket",
-		})
+		switch {
+		case r.URL.Path == "/DeploymentStateObj/source/GetDetail":
+			_ = json.NewEncoder(w).Encode(types.DeploymentDetail{Key: "source", Generation: 7})
+		case strings.HasPrefix(r.URL.Path, "/StateMoveWorkflow/state-mv-") && strings.HasSuffix(r.URL.Path, "/Run"):
+			_ = json.NewDecoder(r.Body).Decode(&workflowRequest)
+			_ = json.NewEncoder(w).Encode(types.StateMvResponse{
+				SourceDeployment: "source",
+				DestDeployment:   "dest",
+				OldName:          "myBucket",
+				NewName:          "newBucket",
+			})
+		default:
+			http.NotFound(w, r)
+		}
 	}))
 	defer srv.Close()
 
 	_, _, err := executeCmd(t, []string{"move", "Deployment/source/myBucket", "Deployment/dest/newBucket"}, srv.URL)
 	require.NoError(t, err)
+	assert.Equal(t, int64(7), workflowRequest.SourceGeneration)
 }
 
 func TestMoveCmd_InvalidSource(t *testing.T) {
@@ -610,7 +620,7 @@ func TestDeleteCmd_ShortYesFlag(t *testing.T) {
 
 func TestObserveCmd_Resource(t *testing.T) {
 	callCount := 0
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewServer(withResourceKeyResolution(t, func(w http.ResponseWriter, r *http.Request) {
 		callCount++
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(types.StatusResponse{

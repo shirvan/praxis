@@ -2,8 +2,6 @@ package command
 
 import (
 	"encoding/json"
-	"fmt"
-	"strings"
 
 	restate "github.com/restatedev/sdk-go"
 	"github.com/shirvan/praxis/internal/core/orchestrator"
@@ -13,14 +11,11 @@ import (
 // ApplySavedPlan submits a previously saved, workflow-ready execution plan
 // without re-evaluating template source.
 func (s *PraxisCommandService) ApplySavedPlan(ctx restate.Context, req ApplySavedPlanRequest) (DeployResponse, error) {
-	if strings.TrimSpace(req.Plan.DeploymentKey) == "" {
-		return DeployResponse{}, restate.TerminalError(fmt.Errorf("saved plan deployment key is required"), 400)
-	}
-	if len(req.Plan.Resources) == 0 {
-		return DeployResponse{}, restate.TerminalError(fmt.Errorf("saved plan contains no resources"), 400)
+	if err := s.validateSavedPlan(ctx, req.SavedPlan); err != nil {
+		return DeployResponse{}, err
 	}
 
-	key, status, err := s.submitExecutionPlan(ctx, req.Plan, req.OrphanRemoved, req.MaxParallelism, req.MaxRetries)
+	key, status, err := s.submitExecutionPlan(ctx, req.SavedPlan.Plan, req.OrphanRemoved, req.MaxParallelism, req.MaxRetries)
 	if err != nil {
 		return DeployResponse{}, err
 	}
@@ -39,6 +34,7 @@ func (s *PraxisCommandService) submitExecutionPlan(
 		ctx,
 		plan.DeploymentKey,
 		plan.Account,
+		plan.AccountID,
 		plan.Workspace,
 		plan.Variables,
 		executionPlanToPlanResources(plan.Resources),
@@ -62,6 +58,8 @@ func executionPlanToPlanResources(resources []types.ExecutionPlanResource) []orc
 		out = append(out, orchestrator.PlanResource{
 			Name:          resource.Name,
 			Kind:          resource.Kind,
+			Account:       resource.Account,
+			AccountID:     resource.AccountID,
 			DriverService: resource.DriverService,
 			Key:           resource.Key,
 			Spec:          append(json.RawMessage(nil), resource.Spec...),

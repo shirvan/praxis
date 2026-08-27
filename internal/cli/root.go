@@ -33,11 +33,14 @@
 package cli
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"strings"
 
 	"github.com/spf13/cobra"
+
+	"github.com/shirvan/praxis/pkg/types"
 )
 
 const (
@@ -346,6 +349,16 @@ func (f *rootFlags) resolveResourceKey(kind, userKey string) string {
 	default:
 		return userKey
 	}
+}
+
+func (f *rootFlags) resolveScopedResourceKey(ctx context.Context, client *Client, kind, userKey string) (string, error) {
+	providerKey := f.resolveResourceKey(kind, userKey)
+	return client.ResolveResourceKey(ctx, types.ResolveResourceKeyRequest{
+		Kind:      kind,
+		Key:       providerKey,
+		Account:   f.account,
+		Workspace: f.activeWorkspace(),
+	})
 }
 
 // newClient constructs a Restate ingress client from the global endpoint flag.

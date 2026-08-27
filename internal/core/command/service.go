@@ -45,6 +45,7 @@ import (
 	"maps"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/service/ssm"
 	restate "github.com/restatedev/sdk-go"
@@ -88,6 +89,9 @@ type PraxisCommandService struct {
 func NewPraxisCommandService(cfg config.Config, auth authservice.AuthClient, providers *provider.Registry) *PraxisCommandService {
 	if providers == nil {
 		providers = provider.NewRegistry(auth)
+	}
+	if cfg.SavedPlanMaxAge <= 0 {
+		cfg.SavedPlanMaxAge = time.Hour
 	}
 
 	return &PraxisCommandService{

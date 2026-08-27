@@ -33,7 +33,11 @@ func TestWriteAndReadSavedPlan(t *testing.T) {
 		CreatedAt:   time.Date(2024, time.January, 15, 10, 30, 22, 0, time.UTC),
 	}
 
+	require.NoError(t, os.WriteFile(path, []byte("old"), 0o644))
 	require.NoError(t, WriteSavedPlanFile(path, saved))
+	info, err := os.Stat(path)
+	require.NoError(t, err)
+	assert.Equal(t, os.FileMode(0o600), info.Mode().Perm())
 	loaded, err := ReadSavedPlanFile(path)
 	require.NoError(t, err)
 	assert.Equal(t, saved.Version, loaded.Version)
@@ -50,6 +54,7 @@ func TestReadSavedPlanRejectsNonAlphaVersion(t *testing.T) {
 }
 
 func TestVerifySavedPlan_WithSignature(t *testing.T) {
+	createdAt := time.Date(2026, time.August, 26, 12, 0, 0, 0, time.UTC)
 	plan := types.ExecutionPlan{
 		DeploymentKey: "demo",
 		Resources: []types.ExecutionPlanResource{{
@@ -66,11 +71,17 @@ func TestVerifySavedPlan_WithSignature(t *testing.T) {
 		Version:     SavedPlanVersion,
 		Plan:        plan,
 		ContentHash: hash,
-		Signature:   SignSavedPlanHash(hash, []byte("secret")),
+		CreatedAt:   createdAt,
 	}
+	saved.Signature, err = SignSavedPlan(saved, []byte("secret"))
+	require.NoError(t, err)
 
 	require.NoError(t, VerifySavedPlan(saved, []byte("secret")))
 	require.Error(t, VerifySavedPlan(saved, []byte("other-secret")))
+
+	tampered := saved
+	tampered.CreatedAt = tampered.CreatedAt.Add(time.Hour)
+	require.ErrorContains(t, VerifySavedPlan(tampered, []byte("secret")), "signature verification failed")
 }
 
 func TestMissingDeploymentResources_ReverseTopoOrder(t *testing.T) {
@@ -87,6 +98,40 @@ func TestMissingDeploymentResources_ReverseTopoOrder(t *testing.T) {
 	require.Len(t, missing, 2)
 	assert.Equal(t, "instance", missing[0].Name)
 	assert.Equal(t, "subnet", missing[1].Name)
+}
+
+func TestMissingDeploymentResources_SameNameChangedIdentityIsReplacement(t *testing.T) {
+	state := &orchestrator.DeploymentState{
+		Resources: map[string]*orchestrator.ResourceState{
+			"bucket": {
+				Name: "bucket", Kind: "S3Bucket",
+				Key: "123456789012~old-name", Status: types.DeploymentResourceReady,
+			},
+		},
+	}
+	desired := []orchestrator.PlanResource{{
+		Name: "bucket", Kind: "S3Bucket", Key: "123456789012~new-name",
+	}}
+
+	missing := missingDeploymentResources(state, desired)
+	require.Len(t, missing, 1)
+	assert.Equal(t, "123456789012~old-name", missing[0].Key)
+}
+
+func TestMissingDeploymentResources_SameIdentityIsRetained(t *testing.T) {
+	state := &orchestrator.DeploymentState{
+		Resources: map[string]*orchestrator.ResourceState{
+			"bucket": {
+				Name: "bucket", Kind: "S3Bucket",
+				Key: "123456789012~shared", Status: types.DeploymentResourceReady,
+			},
+		},
+	}
+	desired := []orchestrator.PlanResource{{
+		Name: "bucket", Kind: "S3Bucket", Key: "123456789012~shared",
+	}}
+
+	assert.Empty(t, missingDeploymentResources(state, desired))
 }
 
 func TestMissingDeletionsForPlan_SkipsDetachedStatusesAndOrphanPolicy(t *testing.T) {

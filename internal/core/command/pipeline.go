@@ -41,9 +41,11 @@ import (
 
 	restate "github.com/restatedev/sdk-go"
 
+	"github.com/shirvan/praxis/internal/core/authservice"
 	"github.com/shirvan/praxis/internal/core/dag"
 	"github.com/shirvan/praxis/internal/core/jsonpath"
 	"github.com/shirvan/praxis/internal/core/orchestrator"
+	"github.com/shirvan/praxis/internal/core/provider"
 	"github.com/shirvan/praxis/internal/core/registry"
 	"github.com/shirvan/praxis/internal/core/resolver"
 	"github.com/shirvan/praxis/internal/core/template"
@@ -58,6 +60,9 @@ type renderedResourceDocument struct {
 	Metadata struct {
 		Name string `json:"name"`
 	} `json:"metadata"`
+	Spec struct {
+		Account string `json:"account"`
+	} `json:"spec"`
 }
 
 // compiledTemplate holds the complete output of the template evaluation
@@ -72,6 +77,9 @@ type compiledTemplate struct {
 	// TemplateHash is the SHA-256 digest of the template source used to build
 	// this compiled plan.
 	TemplateHash string
+	// AccountID is the stable AWS identity behind the deployment's default
+	// account alias. Resource-level overrides are carried on each node.
+	AccountID string
 	// Specs maps logical resource name → fully-resolved JSON spec after
 	// CUE evaluation, data source substitution, and SSM resolution.
 	Specs map[string]json.RawMessage
@@ -182,11 +190,17 @@ func (s *PraxisCommandService) compileTemplate(
 		}
 	}
 
-	// --- SSM parameter resolution ---
-	// Resolve any ssm:// references in spec values. The resolver fetches
-	// the actual secret values from AWS SSM Parameter Store and tracks
-	// which JSON paths are sensitive (for masking in rendered output).
-	ssmResolver, err := s.newSSMResolver(ctx, accountName)
+	// Resolve the stable account identity behind the deployment default and
+	// every resource-level spec.account override. This happens before key
+	// construction so account aliases can never become durable identity.
+	defaultIdentity, err := s.auth.GetAccountIdentity(ctx, accountName)
+	if err != nil {
+		if restate.IsTerminalError(err) {
+			return nil, err
+		}
+		return nil, restate.TerminalError(err, 500)
+	}
+	resourceAccounts, err := s.resolveResourceAccounts(ctx, rawSpecs, defaultIdentity)
 	if err != nil {
 		if restate.IsTerminalError(err) {
 			return nil, err
@@ -194,7 +208,10 @@ func (s *PraxisCommandService) compileTemplate(
 		return nil, restate.TerminalError(err, 500)
 	}
 
-	ssmResolvedSpecs, sensitive, err := ssmResolver.Resolve(ctx, rawSpecs)
+	// Resolve SSM references with the credentials selected for each resource.
+	// Grouping by alias preserves batching without resolving a resource-level
+	// secret from the deployment's default account by mistake.
+	ssmResolvedSpecs, sensitive, err := s.resolveSSMByResourceAccount(ctx, rawSpecs, resourceAccounts)
 	if err != nil {
 		if restate.IsTerminalError(err) {
 			return nil, err
@@ -209,7 +226,7 @@ func (s *PraxisCommandService) compileTemplate(
 	//   - dependencies: inter-resource references (${resource.x.outputs.y})
 	//   - expressions: output reference expressions for runtime substitution
 	//   - lifecycle: optional ignore_changes rules
-	nodes, err := s.buildResourceNodes(ssmResolvedSpecs)
+	nodes, err := s.buildResourceNodes(ssmResolvedSpecs, resourceAccounts)
 	if err != nil {
 		return nil, restate.TerminalError(err, 400)
 	}
@@ -258,6 +275,7 @@ func (s *PraxisCommandService) compileTemplate(
 	return &compiledTemplate{
 		TemplatePath:  templatePath,
 		TemplateHash:  TemplateSourceHash(source),
+		AccountID:     defaultIdentity.AccountID,
 		Specs:         ssmResolvedSpecs,
 		DataSources:   dataSources,
 		Nodes:         nodes,
@@ -302,6 +320,7 @@ func (s *PraxisCommandService) submitDeployment(
 		ctx,
 		deploymentKey,
 		account,
+		compiled.AccountID,
 		workspace,
 		variables,
 		compiled.PlanResources,
@@ -319,6 +338,7 @@ func (s *PraxisCommandService) submitPlanResources(
 	ctx restate.Context,
 	deploymentKey string,
 	account string,
+	accountID string,
 	workspace string,
 	variables map[string]any,
 	planResources []orchestrator.PlanResource,
@@ -330,6 +350,18 @@ func (s *PraxisCommandService) submitPlanResources(
 	maxParallelism int,
 	maxRetries *int,
 ) (string, types.DeploymentStatus, error) {
+	// Resolve the approval policy before any existing-resource cleanup. Cleanup
+	// can delete or detach resources and therefore must never run ahead of a
+	// protected workspace's approval gate.
+	requiresApproval := false
+	if workspace != "" {
+		var err error
+		requiresApproval, err = s.workspaceRequiresApproval(ctx, workspace)
+		if err != nil {
+			return "", "", err
+		}
+	}
+
 	// Guard: prevent submitting a new deployment while a delete is in progress.
 	// The user must wait for deletion to complete first.
 	existingState, err := restate.Object[*orchestrator.DeploymentState](
@@ -342,9 +374,21 @@ func (s *PraxisCommandService) submitPlanResources(
 		if err := checkSubmitGuard(deploymentKey, existingState.Status); err != nil {
 			return "", "", err
 		}
+		if !removeMissing {
+			return "", "", restate.TerminalError(fmt.Errorf(
+				"targeted re-apply of existing deployment %q is disabled because it would discard untargeted durable state; use a distinct deployment key or submit the full template",
+				deploymentKey,
+			), 409)
+		}
 		if removeMissing {
 			removed := missingDeploymentResources(existingState, planResources)
 			if len(removed) > 0 {
+				if requiresApproval {
+					return "", "", restate.TerminalError(fmt.Errorf(
+						"protected workspace re-apply would remove or replace %d existing resource(s) before approval; this alpha path is disabled, use an explicitly approved deployment delete or retain the existing identities",
+						len(removed),
+					), 409)
+				}
 				if err := s.cleanupMissingResources(ctx, deploymentKey, removed, orphanRemoved); err != nil {
 					return "", "", err
 				}
@@ -384,20 +428,10 @@ func (s *PraxisCommandService) submitPlanResources(
 		}
 	}
 
-	// Protected workspaces gate every deployment behind operator approval.
-	// Evaluated at submit time (not plan time) so saved plans applied later
-	// still honor the workspace's current protection setting.
-	requiresApproval := false
-	if workspace != "" {
-		requiresApproval, err = s.workspaceRequiresApproval(ctx, workspace)
-		if err != nil {
-			return "", "", err
-		}
-	}
-
 	plan := orchestrator.DeploymentPlan{
 		Key:              deploymentKey,
 		Account:          account,
+		AccountID:        accountID,
 		Workspace:        workspace,
 		Resources:        planResources,
 		Variables:        variables,
@@ -448,6 +482,8 @@ func (s *PraxisCommandService) submitPlanResources(
 		).Request(orchestrator.ResourceIndexEntry{
 			Kind:          r.Kind,
 			Key:           r.Key,
+			Account:       r.Account,
+			AccountID:     r.AccountID,
 			DeploymentKey: deploymentKey,
 			ResourceName:  r.Name,
 			Workspace:     workspace,
@@ -578,6 +614,94 @@ func policySources(record types.PolicyRecord) []template.PolicySource {
 	return out
 }
 
+// resolveResourceAccounts resolves the credential alias and stable AWS account
+// ID for each resource. Resource-level spec.account takes precedence over the
+// deployment default, matching the public template contract.
+func (s *PraxisCommandService) resolveResourceAccounts(
+	ctx restate.Context,
+	specs map[string]json.RawMessage,
+	defaultIdentity authservice.AccountIdentity,
+) (map[string]authservice.AccountIdentity, error) {
+	names := make([]string, 0, len(specs))
+	for name := range specs {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+
+	byAlias := map[string]authservice.AccountIdentity{
+		defaultIdentity.Alias: defaultIdentity,
+	}
+	resolved := make(map[string]authservice.AccountIdentity, len(names))
+	for _, name := range names {
+		var doc renderedResourceDocument
+		if err := json.Unmarshal(specs[name], &doc); err != nil {
+			return nil, fmt.Errorf("resource %q: decode account selection: %w", name, err)
+		}
+		alias := strings.TrimSpace(doc.Spec.Account)
+		if alias == "" {
+			alias = defaultIdentity.Alias
+		}
+		identity, ok := byAlias[alias]
+		if !ok {
+			var err error
+			identity, err = s.auth.GetAccountIdentity(ctx, alias)
+			if err != nil {
+				return nil, fmt.Errorf("resource %q: resolve account %q: %w", name, alias, err)
+			}
+			byAlias[alias] = identity
+		}
+		resolved[name] = identity
+	}
+	return resolved, nil
+}
+
+// resolveSSMByResourceAccount batches resources by credential alias and
+// resolves each group independently. This preserves SSM batching while making
+// resource-level account overrides effective for secret resolution too.
+func (s *PraxisCommandService) resolveSSMByResourceAccount(
+	ctx restate.Context,
+	specs map[string]json.RawMessage,
+	accounts map[string]authservice.AccountIdentity,
+) (map[string]json.RawMessage, *resolver.SensitiveParams, error) {
+	groups := make(map[string]map[string]json.RawMessage)
+	for name, raw := range specs {
+		identity, ok := accounts[name]
+		if !ok {
+			return nil, nil, fmt.Errorf("resource %q: resolved account identity is missing", name)
+		}
+		if groups[identity.Alias] == nil {
+			groups[identity.Alias] = make(map[string]json.RawMessage)
+		}
+		groups[identity.Alias][name] = raw
+	}
+
+	aliases := make([]string, 0, len(groups))
+	for alias := range groups {
+		aliases = append(aliases, alias)
+	}
+	sort.Strings(aliases)
+
+	resolved := make(map[string]json.RawMessage, len(specs))
+	sensitive := resolver.NewSensitiveParams()
+	for _, alias := range aliases {
+		ssmResolver, err := s.newSSMResolver(ctx, alias)
+		if err != nil {
+			return nil, nil, err
+		}
+		groupResolved, groupSensitive, err := ssmResolver.Resolve(ctx, groups[alias])
+		if err != nil {
+			return nil, nil, err
+		}
+		maps.Copy(resolved, groupResolved)
+		if groupSensitive != nil {
+			for path := range groupSensitive.Paths {
+				sensitive.Paths[path] = true
+			}
+		}
+	}
+	return resolved, sensitive, nil
+}
+
 // buildResourceNodes parses each rendered resource spec into a ResourceNode.
 // For each resource, it:
 //  1. Extracts the "kind" field to identify the provider adapter.
@@ -588,7 +712,10 @@ func policySources(record types.PolicyRecord) []template.PolicySource {
 // Resources are processed in sorted name order for deterministic output.
 // Returns TerminalError if any resource has an unknown kind, malformed spec,
 // or circular expression references.
-func (s *PraxisCommandService) buildResourceNodes(specs map[string]json.RawMessage) ([]*types.ResourceNode, error) {
+func (s *PraxisCommandService) buildResourceNodes(
+	specs map[string]json.RawMessage,
+	accounts map[string]authservice.AccountIdentity,
+) ([]*types.ResourceNode, error) {
 	if len(specs) == 0 {
 		return nil, fmt.Errorf("template rendered no resources; ensure the template defines a top-level 'resources' block with at least one resource")
 	}
@@ -600,6 +727,7 @@ func (s *PraxisCommandService) buildResourceNodes(specs map[string]json.RawMessa
 	sort.Strings(names)
 
 	nodes := make([]*types.ResourceNode, 0, len(names))
+	identities := make(map[string]string, len(names))
 	for _, name := range names {
 		raw := specs[name]
 		kind, err := resourceKind(raw)
@@ -612,10 +740,26 @@ func (s *PraxisCommandService) buildResourceNodes(specs map[string]json.RawMessa
 			return nil, fmt.Errorf("resource %q: %w", name, err)
 		}
 
-		key, err := adapter.BuildKey(raw)
+		providerKey, err := adapter.BuildKey(raw)
 		if err != nil {
 			return nil, fmt.Errorf("resource %q: build canonical key: %w", name, err)
 		}
+		account, ok := accounts[name]
+		if !ok {
+			return nil, fmt.Errorf("resource %q: resolved account identity is missing", name)
+		}
+		key, err := provider.ScopeKey(account.AccountID, providerKey)
+		if err != nil {
+			return nil, fmt.Errorf("resource %q: scope canonical key: %w", name, err)
+		}
+		identity := kind + "\x00" + key
+		if other, exists := identities[identity]; exists {
+			return nil, fmt.Errorf(
+				"resources %q and %q resolve to the same managed identity %s/%s",
+				other, name, kind, key,
+			)
+		}
+		identities[identity] = name
 
 		deps, exprs, err := dag.ParseDependencies(name, raw)
 		if err != nil {
@@ -630,6 +774,8 @@ func (s *PraxisCommandService) buildResourceNodes(specs map[string]json.RawMessa
 		nodes = append(nodes, &types.ResourceNode{
 			Name:         name,
 			Kind:         kind,
+			Account:      account.Alias,
+			AccountID:    account.AccountID,
 			Key:          key,
 			Spec:         raw,
 			Dependencies: deps,
@@ -661,6 +807,8 @@ func planResourcesFromGraph(nodes []*types.ResourceNode, graph *dag.Graph) []orc
 		resources = append(resources, orchestrator.PlanResource{
 			Name:          node.Name,
 			Kind:          node.Kind,
+			Account:       node.Account,
+			AccountID:     node.AccountID,
 			DriverService: node.Kind,
 			Key:           node.Key,
 			Spec:          node.Spec,

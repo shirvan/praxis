@@ -1,6 +1,8 @@
 package orchestrator
 
 import (
+	"encoding/json"
+	"fmt"
 	"testing"
 	"time"
 
@@ -71,13 +73,28 @@ func TestHandleExternalDeleteStateTransitions(t *testing.T) {
 
 	initDeployment := func(t *testing.T, key string, lifecycle *types.LifecyclePolicy) {
 		t.Helper()
+		lifecycleJSON := ""
+		if lifecycle != nil {
+			encoded, err := json.Marshal(lifecycle)
+			require.NoError(t, err)
+			lifecycleJSON = `,"lifecycle":` + string(encoded)
+			normalized := types.NormalizeLifecyclePolicy(lifecycle)
+			lifecycle = &normalized
+		}
+		spec := json.RawMessage(fmt.Sprintf(`{
+			"apiVersion":"praxis.io/alpha",
+			"kind":"S3Bucket",
+			"metadata":{"name":%q},
+			"spec":{"region":"us-east-1","bucketName":%q}%s
+		}`, key, key, lifecycleJSON))
 		_, err := ingress.Object[DeploymentPlan, int64](
 			client, DeploymentStateServiceName, key, "InitDeployment",
 		).Request(t.Context(), DeploymentPlan{
-			Key: key,
+			Key: key, Account: "test", AccountID: "123456789012",
 			Resources: []PlanResource{{
 				Name: "bucket", Kind: "S3Bucket", DriverService: "S3Bucket",
-				Key: "us-east-1~" + key, Lifecycle: lifecycle,
+				Account: "test", AccountID: "123456789012",
+				Key: "123456789012~us-east-1~" + key, Spec: spec, Lifecycle: lifecycle,
 			}},
 			CreatedAt: time.Now().UTC(),
 		})

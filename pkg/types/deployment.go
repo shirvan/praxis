@@ -118,6 +118,12 @@ type DeploymentResource struct {
 	// "S3Bucket" or "SecurityGroup".
 	Kind string `json:"kind"`
 
+	// Account is the credential alias used for this resource.
+	Account string `json:"account,omitempty"`
+
+	// AccountID is the stable AWS account identity included in Key.
+	AccountID string `json:"accountId,omitempty"`
+
 	// Key is the canonical Restate Virtual Object key used to address the
 	// resource driver instance.
 	Key string `json:"key"`
@@ -162,6 +168,7 @@ type DeploymentSummary struct {
 // still point back to the source template location that created it.
 type DeploymentDetail struct {
 	Key            string               `json:"key"`
+	Generation     int64                `json:"generation"`
 	Status         DeploymentStatus     `json:"status"`
 	Workspace      string               `json:"workspace,omitempty"`
 	TemplatePath   string               `json:"templatePath"`

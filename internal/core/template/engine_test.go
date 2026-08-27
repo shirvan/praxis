@@ -43,6 +43,43 @@ resources: {
 	assert.Equal(t, "my-test-bucket", spec["bucketName"])
 }
 
+func TestEngine_Evaluate_AccountOverrideIsUniversalCoreField(t *testing.T) {
+	absSchemaDir, err := filepath.Abs(filepath.Join("..", "..", "..", "schemas"))
+	require.NoError(t, err)
+	eng := NewEngine(absSchemaDir)
+
+	result, err := eng.EvaluateBytes([]byte(`
+resources: bucket: {
+	apiVersion: "praxis.io/alpha"
+	kind: "S3Bucket"
+	metadata: name: "shared-assets"
+	spec: {
+		account: "shared-services"
+		region: "us-east-1"
+	}
+}`), nil)
+	require.NoError(t, err)
+
+	var doc struct {
+		Spec struct {
+			Account string `json:"account"`
+		} `json:"spec"`
+	}
+	require.NoError(t, json.Unmarshal(result["bucket"], &doc))
+	assert.Equal(t, "shared-services", doc.Spec.Account)
+}
+
+func TestEngine_Evaluate_RejectsInvalidAccountOverride(t *testing.T) {
+	eng := NewEngine("")
+	_, err := eng.EvaluateBytes([]byte(`
+resources: bucket: {
+	kind: "S3Bucket"
+	metadata: name: "assets"
+	spec: {account: "  "}
+}`), nil)
+	require.ErrorContains(t, err, "spec.account must be a non-empty account alias")
+}
+
 func TestEngine_Evaluate_WithVariables(t *testing.T) {
 	dir := t.TempDir()
 

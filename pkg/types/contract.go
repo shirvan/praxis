@@ -128,6 +128,11 @@ type PlanRequest struct {
 	// deployment's outputs. When omitted, the plan auto-derives the key from
 	// the rendered template (same logic as Apply).
 	DeploymentKey string `json:"deploymentKey,omitempty"`
+
+	// ExportExecutionPlan explicitly requests the workflow-ready plan needed by
+	// a saved-plan export. It may contain resolved sensitive values and is never
+	// included in an ordinary plan response.
+	ExportExecutionPlan bool `json:"exportExecutionPlan,omitempty"`
 }
 
 // PlanResponse contains the machine-readable plan result and the rendered
@@ -260,6 +265,28 @@ type ImportResponse struct {
 	// Outputs contains the normalized output values captured from the existing
 	// cloud resource (ARN, resource ID, etc.).
 	Outputs map[string]any `json:"outputs,omitempty"`
+}
+
+// ResolveResourceKeyRequest converts a user-facing provider key into the
+// account-scoped Virtual Object key used by drivers.
+type ResolveResourceKeyRequest struct {
+	Kind      string `json:"kind"`
+	Key       string `json:"key"`
+	Account   string `json:"account,omitempty"`
+	Workspace string `json:"workspace,omitempty"`
+}
+
+// ResolveResourceKeyResponse contains the stable account-scoped driver key.
+type ResolveResourceKeyResponse struct {
+	Key string `json:"key"`
+}
+
+// DeleteResourceRequest deletes one standalone imported resource. Resources
+// owned by a deployment must be removed through that deployment so durable
+// state, lifecycle policy, and ownership remain consistent.
+type DeleteResourceRequest struct {
+	Kind string `json:"kind"`
+	Key  string `json:"key"`
 }
 
 // RegisterTemplateRequest registers or updates a template in the registry.
@@ -500,6 +527,10 @@ type PlanDeployRequest struct {
 	// DeploymentKey is an optional deployment key for prior state lookup.
 	// See PlanRequest.DeploymentKey for details.
 	DeploymentKey string `json:"deploymentKey,omitempty"`
+
+	// ExportExecutionPlan explicitly requests sensitive workflow material for
+	// a saved-plan export. Ordinary dry-run responses must leave this false.
+	ExportExecutionPlan bool `json:"exportExecutionPlan,omitempty"`
 }
 
 // PlanDeployResponse contains the plan result and rendered template.
@@ -544,6 +575,10 @@ type StateMvRequest struct {
 
 	// NewName is the new resource name. If empty, the original name is kept.
 	NewName string `json:"newName,omitempty"`
+
+	// SourceGeneration binds a cross-deployment move to the inspected source
+	// revision. The CLI fills this before submitting the durable workflow.
+	SourceGeneration int64 `json:"sourceGeneration,omitempty"`
 }
 
 // StateMvResponse confirms a successful state move or rename.
@@ -562,10 +597,11 @@ type StateMvResponse struct {
 	NewName string `json:"newName"`
 }
 
-// ApplySavedPlanRequest submits a previously saved execution plan directly to
-// the command service without re-evaluating template source.
+// ApplySavedPlanRequest submits a complete signed saved-plan envelope. Core
+// verifies its signature and revalidates its execution contract before any
+// durable state is changed.
 type ApplySavedPlanRequest struct {
-	Plan ExecutionPlan `json:"plan"`
+	SavedPlan SavedPlan `json:"savedPlan"`
 
 	// OrphanRemoved keeps resources that disappeared from the template running in
 	// the provider and only removes them from Praxis management state.

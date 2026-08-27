@@ -78,7 +78,10 @@ Examples:
 				}
 				err = observeDeployment(ctx, client, key, pollInterval, query, flags.outputFormat(), renderer)
 			default:
-				key = flags.resolveResourceKey(kind, key)
+				key, err = flags.resolveScopedResourceKey(ctx, client, kind, key)
+				if err != nil {
+					return err
+				}
 				err = observeResource(ctx, client, kind, key, pollInterval, flags.outputFormat(), renderer)
 			}
 			if isTimeoutError(err) {
@@ -97,6 +100,7 @@ Examples:
 	cmd.Flags().StringVar(&severity, "severity", "", "Filter by severity (info, warn, error)")
 	cmd.Flags().StringVar(&resource, "resource", "", "Filter by resource name")
 	cmd.Flags().StringVar(&typePrefix, "type", "", "Filter by event type prefix")
+	cmd.Flags().StringVar(&flags.account, "account", flags.account, "AWS account name for direct resource lookup (env: PRAXIS_ACCOUNT)")
 
 	return cmd
 }

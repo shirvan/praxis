@@ -40,7 +40,9 @@ func newGenericHostedZoneDriverWithFactory(auth authservice.AuthClient, factory 
 			if _, err := ops.apiForAccount(ctx, spec.Account); err != nil {
 				return HostedZoneSpec{}, drivers.ClassifyCredentialError(err)
 			}
-			spec.Name = restate.Key(ctx)
+			// The object key is account-scoped by Core. Route 53 must receive
+			// only the provider-native hosted-zone name.
+			spec.Name = drivers.ProviderResourceKey(restate.Key(ctx))
 			spec.ManagedKey = restate.Key(ctx)
 			normalized, err := normalizeHostedZoneSpec(spec)
 			if err != nil {

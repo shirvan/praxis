@@ -266,12 +266,11 @@ func TestRollbackTo_HistoryRetentionBound(t *testing.T) {
 
 	for range 12 {
 		now := time.Now().UTC()
+		plan := validIntegrationDeploymentPlan(deployKey, "")
+		plan.CreatedAt = now
 		_, err := ingress.Object[orchestrator.DeploymentPlan, int64](
 			env.ingress, "DeploymentStateObj", deployKey, "InitDeployment",
-		).Request(t.Context(), orchestrator.DeploymentPlan{
-			Key:       deployKey,
-			CreatedAt: now,
-		})
+		).Request(t.Context(), plan)
 		require.NoError(t, err)
 		_, err = ingress.Object[orchestrator.FinalizeRequest, restate.Void](
 			env.ingress, "DeploymentStateObj", deployKey, "Finalize",

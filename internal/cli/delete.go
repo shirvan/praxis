@@ -45,7 +45,9 @@ reverse dependency order:
     praxis delete Deployment/my-webapp --yes
     praxis delete Deployment/my-webapp --yes --wait
 
-For individual cloud resources, it calls the driver's Delete handler:
+For standalone imported cloud resources, it uses the ownership-safe delete
+path. Resources attached to a deployment must be removed through that
+deployment's template or deployment delete flow:
 
     praxis delete S3Bucket/my-bucket --yes
     praxis delete EC2Instance/us-east-1~web-server --yes
@@ -89,6 +91,7 @@ Use --yes / -y to skip the confirmation prompt.`,
 	cmd.Flags().BoolVar(&orphan, "orphan", false, "Leave resources running and remove them from the deployment when supported")
 	cmd.Flags().IntVar(&parallelism, "parallelism", 0, "Maximum number of concurrent delete operations (0 = unlimited)")
 	cmd.Flags().DurationVar(&timeout, "timeout", 5*time.Minute, "Maximum time to wait for completion (0 for no limit)")
+	cmd.Flags().StringVar(&flags.account, "account", flags.account, "AWS account name for direct resource deletion (env: PRAXIS_ACCOUNT)")
 
 	return cmd
 }
@@ -232,11 +235,15 @@ func deleteSink(ctx context.Context, flags *rootFlags, name string) error {
 	return nil
 }
 
-// deleteResource deletes an individual cloud resource by calling the driver's
-// Delete handler on its Restate Virtual Object.
+// deleteResource deletes an individual standalone import through Core's
+// ownership-serialized command path.
 func deleteResource(ctx context.Context, flags *rootFlags, kind, key string, yes bool) error {
 	renderer := flags.renderer()
-	resolvedKey := flags.resolveResourceKey(kind, key)
+	client := flags.newClient()
+	resolvedKey, err := flags.resolveScopedResourceKey(ctx, client, kind, key)
+	if err != nil {
+		return err
+	}
 
 	if !yes {
 		if flags.outputFormat() == OutputJSON {
@@ -249,8 +256,6 @@ func deleteResource(ctx context.Context, flags *rootFlags, kind, key string, yes
 			return nil
 		}
 	}
-
-	client := flags.newClient()
 
 	if err := client.DeleteResource(ctx, kind, resolvedKey); err != nil {
 		return err

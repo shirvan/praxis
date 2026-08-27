@@ -91,7 +91,10 @@ discover available deployment keys.`,
 				}
 				return getDeployment(ctx, client, key, flags.outputFormat(), sections)
 			default:
-				key = flags.resolveResourceKey(kind, key)
+				key, err = flags.resolveScopedResourceKey(ctx, client, kind, key)
+				if err != nil {
+					return err
+				}
 				return getResource(ctx, client, kind, key, flags.outputFormat())
 			}
 		},
@@ -102,6 +105,7 @@ discover available deployment keys.`,
 	cmd.Flags().BoolVar(&showOutputs, "outputs", false, "Show resource outputs")
 	cmd.Flags().BoolVar(&showErrors, "errors", false, "Show full resource error details")
 	cmd.Flags().BoolVar(&showAll, "all", false, "Show all sections (deps, inputs, outputs, errors)")
+	cmd.Flags().StringVar(&flags.account, "account", flags.account, "AWS account name for direct resource lookup (env: PRAXIS_ACCOUNT)")
 
 	// Add meta-resource subcommands for types that don't use Kind/Key syntax.
 	cmd.AddCommand(

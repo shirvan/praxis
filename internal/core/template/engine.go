@@ -423,9 +423,10 @@ func (e *Engine) evaluateResources(val cue.Value, schemaVal *cue.Value, schemaSk
 			continue
 		}
 
-		// Lifecycle is a Praxis-level field, not part of any driver schema.
-		// We validate it independently and strip it before schema
-		// unification so CUE closed definitions don't reject it.
+		// Lifecycle and spec.account are Praxis-level fields shared by every
+		// resource kind. Validate them independently and strip them before
+		// provider-schema unification so individual closed schemas do not need
+		// to duplicate Core's cross-cutting contract.
 		var lifecycleJSON json.RawMessage
 		lifecycleVal := resVal.LookupPath(cue.ParsePath("lifecycle"))
 		if lifecycleVal.Exists() {
@@ -440,13 +441,36 @@ func (e *Engine) evaluateResources(val cue.Value, schemaVal *cue.Value, schemaSk
 			lcBytes, _ := lifecycleVal.MarshalJSON()
 			lifecycleJSON = lcBytes
 
-			// Strip lifecycle from the CUE value for schema validation.
+		}
+		var accountJSON json.RawMessage
+		accountVal := resVal.LookupPath(cue.ParsePath("spec.account"))
+		if accountVal.Exists() {
+			account, err := accountVal.String()
+			if err != nil || strings.TrimSpace(account) == "" || account != strings.TrimSpace(account) {
+				errs = append(errs, TemplateError{
+					Kind:    ErrCUEValidation,
+					Path:    fmt.Sprintf("resources.%s.spec.account", name),
+					Message: "spec.account must be a non-empty account alias without surrounding whitespace",
+				})
+				continue
+			}
+			accountJSON, _ = accountVal.MarshalJSON()
+		}
+
+		if lifecycleJSON != nil || accountJSON != nil {
 			rawJSON, merr := resVal.MarshalJSON()
 			if merr == nil {
-				var m map[string]json.RawMessage
-				if json.Unmarshal(rawJSON, &m) == nil {
-					delete(m, "lifecycle")
-					if stripped, jerr := json.Marshal(m); jerr == nil {
+				var resourceMap map[string]json.RawMessage
+				if json.Unmarshal(rawJSON, &resourceMap) == nil {
+					delete(resourceMap, "lifecycle")
+					if accountJSON != nil {
+						var specMap map[string]json.RawMessage
+						if json.Unmarshal(resourceMap["spec"], &specMap) == nil {
+							delete(specMap, "account")
+							resourceMap["spec"], _ = json.Marshal(specMap)
+						}
+					}
+					if stripped, jerr := json.Marshal(resourceMap); jerr == nil {
 						resVal = e.ctx.CompileBytes(stripped)
 					}
 				}
@@ -523,11 +547,20 @@ func (e *Engine) evaluateResources(val cue.Value, schemaVal *cue.Value, schemaSk
 			continue
 		}
 
-		// Splice lifecycle back into output JSON if it was present.
-		if lifecycleJSON != nil {
+		// Splice Core-level fields back into the schema-normalized output.
+		if lifecycleJSON != nil || accountJSON != nil {
 			var m map[string]json.RawMessage
 			if json.Unmarshal(jsonBytes, &m) == nil {
-				m["lifecycle"] = lifecycleJSON
+				if lifecycleJSON != nil {
+					m["lifecycle"] = lifecycleJSON
+				}
+				if accountJSON != nil {
+					var specMap map[string]json.RawMessage
+					if json.Unmarshal(m["spec"], &specMap) == nil {
+						specMap["account"] = accountJSON
+						m["spec"], _ = json.Marshal(specMap)
+					}
+				}
 				if merged, merr := json.Marshal(m); merr == nil {
 					jsonBytes = merged
 				}

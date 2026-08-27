@@ -190,7 +190,8 @@ func (o *genericOperations) Import(ctx restate.ObjectContext, ref types.ImportRe
 	if err != nil {
 		return kernel.Observation[ObservedState]{}, drivers.ClassifyCredentialError(err)
 	}
-	observation, err := observeDBParameterGroup(ctx, api, strings.TrimSpace(ref.ResourceID), parameterGroupTypeFromKey(restate.Key(ctx)))
+	providerKey := drivers.ProviderResourceKey(restate.Key(ctx))
+	observation, err := observeDBParameterGroup(ctx, api, strings.TrimSpace(ref.ResourceID), parameterGroupTypeFromKey(providerKey))
 	if observation.Exists {
 		observation.Value.Region = region
 	}

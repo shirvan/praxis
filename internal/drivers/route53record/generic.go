@@ -135,7 +135,7 @@ func (o *genericOperations) Import(ctx restate.ObjectContext, ref types.ImportRe
 	if err != nil {
 		return kernel.Observation[ObservedState]{}, drivers.ClassifyCredentialError(err)
 	}
-	identity, err := parseRecordIdentity(restate.Key(ctx))
+	identity, err := parseRecordIdentity(drivers.ProviderResourceKey(restate.Key(ctx)))
 	if err != nil {
 		return kernel.Observation[ObservedState]{}, restate.TerminalError(err, 400)
 	}

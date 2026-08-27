@@ -58,6 +58,7 @@ func TestPlanCmd_JSONOutput(t *testing.T) {
 			Plan: &types.PlanResult{
 				Summary: types.PlanSummary{ToCreate: 2, ToUpdate: 1, ToDelete: 0, Unchanged: 3},
 			},
+			ExecutionPlan: &types.ExecutionPlan{DeploymentKey: "must-not-be-printed"},
 		})
 	}))
 	defer srv.Close()
@@ -79,6 +80,7 @@ func TestPlanCmd_JSONOutput(t *testing.T) {
 	assert.Equal(t, float64(1), summary["toUpdate"])
 	assert.Equal(t, float64(0), summary["toDelete"])
 	assert.Equal(t, float64(3), summary["unchanged"])
+	assert.NotContains(t, decoded, "executionPlan", "ordinary JSON output must not expose workflow-ready specs")
 }
 
 // ---------------------------------------------------------------------------

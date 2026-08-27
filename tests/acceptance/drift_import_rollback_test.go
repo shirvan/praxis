@@ -128,7 +128,7 @@ func (env *topology) requireObservedImport(t *testing.T) {
 	env.runCLIJSON(t, &imported,
 		"import", "S3Bucket", "--id", bucketName, "--region", "us-east-1", "--account", "local", "--observe",
 	)
-	require.Equal(t, bucketName, imported.Key)
+	require.Equal(t, env.scopedResourceKey(t, bucketName), imported.Key)
 	require.Equal(t, types.StatusReady, imported.Status)
 	assert.Equal(t, bucketName, imported.Outputs["bucketName"])
 

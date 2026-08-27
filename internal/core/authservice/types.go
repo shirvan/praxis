@@ -4,6 +4,10 @@ package authservice
 // It contains raw credential strings (not aws.Config) because Restate handler
 // I/O must be JSON-serializable.
 type CredentialResponse struct {
+	// AccountID is the stable AWS account identity returned by STS
+	// GetCallerIdentity. Account aliases are operator-local names and must not
+	// be used to scope durable resource identity.
+	AccountID       string `json:"accountId"`
 	AccessKeyID     string `json:"accessKeyId"`
 	SecretAccessKey string `json:"secretAccessKey"`
 	SessionToken    string `json:"sessionToken,omitempty"`
@@ -24,6 +28,7 @@ const SourceDefaultChain = "default-chain"
 // CredentialStatus is the read-only view returned by GetStatus.
 type CredentialStatus struct {
 	AccountAlias     string `json:"accountAlias"`
+	AccountID        string `json:"accountId,omitempty"`
 	CredentialSource string `json:"credentialSource"`
 	Region           string `json:"region"`
 	Valid            bool   `json:"valid"`
@@ -38,6 +43,11 @@ type CredentialStatus struct {
 type AuthState struct {
 	// Config is the account's credential configuration (source, region, role ARN, etc.).
 	Config AccountConfig `json:"config"`
+
+	// AccountID is the stable AWS account ID resolved from STS. It is cached
+	// beside credentials so every caller using an alias observes the same
+	// provider identity even when aliases or credential sources change.
+	AccountID string `json:"accountId,omitempty"`
 
 	// CachedCredential holds the most recently resolved credentials.
 	// Nil when no credentials have been resolved yet.
@@ -68,4 +78,12 @@ type CachedCredential struct {
 // ConfigureRequest is the input for the Configure handler.
 type ConfigureRequest struct {
 	Config AccountConfig `json:"config"`
+}
+
+// AccountIdentity is the non-secret identity associated with an account
+// alias. Alias is retained for credential lookup; AccountID is used for
+// durable resource identity and ownership.
+type AccountIdentity struct {
+	Alias     string `json:"alias"`
+	AccountID string `json:"accountId"`
 }

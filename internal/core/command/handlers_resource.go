@@ -22,9 +22,66 @@ import (
 	restate "github.com/restatedev/sdk-go"
 
 	"github.com/shirvan/praxis/internal/core/orchestrator"
+	"github.com/shirvan/praxis/internal/core/provider"
 	"github.com/shirvan/praxis/internal/eventing"
 	"github.com/shirvan/praxis/pkg/types"
 )
+
+// ResolveResourceKey gives external clients a non-secret way to address the
+// account-scoped driver objects. Already-scoped keys are returned unchanged so
+// list output can be fed back into get/reconcile/delete commands.
+func (s *PraxisCommandService) ResolveResourceKey(ctx restate.Context, req ResolveResourceKeyRequest) (ResolveResourceKeyResponse, error) {
+	kind := strings.TrimSpace(req.Kind)
+	key := strings.TrimSpace(req.Key)
+	if kind == "" || key == "" {
+		return ResolveResourceKeyResponse{}, restate.TerminalError(fmt.Errorf("resource kind and key are required"), 400)
+	}
+	if _, err := s.providers.Get(kind); err != nil {
+		return ResolveResourceKeyResponse{}, restate.TerminalError(err, 400)
+	}
+	if _, _, err := provider.SplitScopedKey(key); err == nil {
+		return ResolveResourceKeyResponse{Key: key}, nil
+	}
+
+	account, _, err := s.resolveWorkspaceDefaults(ctx, req.Account, req.Workspace, nil)
+	if err != nil {
+		return ResolveResourceKeyResponse{}, restate.TerminalError(err, 400)
+	}
+	identity, err := s.auth.GetAccountIdentity(ctx, account)
+	if err != nil {
+		return ResolveResourceKeyResponse{}, err
+	}
+	scoped, err := provider.ScopeKey(identity.AccountID, key)
+	if err != nil {
+		return ResolveResourceKeyResponse{}, restate.TerminalError(err, 400)
+	}
+	return ResolveResourceKeyResponse{Key: scoped}, nil
+}
+
+// DeleteResource deletes a standalone imported resource through its ownership
+// object. Deployment-owned resources are rejected so callers cannot bypass the
+// deployment lifecycle, preventDestroy checks, or durable state cleanup.
+func (s *PraxisCommandService) DeleteResource(ctx restate.Context, req DeleteResourceRequest) error {
+	resourceKind := strings.TrimSpace(req.Kind)
+	resourceKey := strings.TrimSpace(req.Key)
+	if resourceKind == "" || resourceKey == "" {
+		return restate.TerminalError(fmt.Errorf("resource kind and key are required"), 400)
+	}
+	if _, err := s.providers.Get(resourceKind); err != nil {
+		return restate.TerminalError(err, 400)
+	}
+	if _, _, err := provider.SplitScopedKey(resourceKey); err != nil {
+		return restate.TerminalError(fmt.Errorf("resource key must be account-scoped: %w", err), 400)
+	}
+	identityKey, err := eventing.ResourceIdentityKey(resourceKind, resourceKey)
+	if err != nil {
+		return restate.TerminalError(err, 400)
+	}
+	_, err = restate.WithRequestType[types.DeleteResourceRequest, restate.Void](
+		restate.Object[restate.Void](ctx, eventing.ResourceEventOwnerServiceName, identityKey, "DeleteStandalone"),
+	).Request(types.DeleteResourceRequest{Kind: resourceKind, Key: resourceKey})
+	return err
+}
 
 // DeleteDeployment validates a deployment delete request and hands the actual
 // reverse-order deletion work to the dedicated delete workflow.
@@ -174,16 +231,17 @@ func (s *PraxisCommandService) RollbackDeployment(ctx restate.Context, req Delet
 // cloud provider. Import reads the resource's current state and records it in
 // Praxis so that subsequent Apply/Plan operations can manage it.
 //
-// Flow:
-//  1. Resolve the account.
-//  2. Look up the provider adapter for the resource kind.
-//  3. Build the canonical resource key from region + resource ID.
-//  4. Call the adapter's Import method to read current state.
-//  5. Emit an audit event and register a resource event owner.
+// The ownership object holds its exclusive lock across the driver import so a
+// deployment cannot claim the same identity while import is in flight.
 func (s *PraxisCommandService) Import(ctx restate.Context, req ImportRequest) (ImportResponse, error) {
-	account, _, err := s.resolveWorkspaceDefaults(ctx, req.Account, req.Workspace, nil)
+	workspaceName := strings.TrimSpace(req.Workspace)
+	account, _, err := s.resolveWorkspaceDefaults(ctx, req.Account, workspaceName, nil)
 	if err != nil {
 		return ImportResponse{}, restate.TerminalError(err, 400)
+	}
+	accountIdentity, err := s.auth.GetAccountIdentity(ctx, account)
+	if err != nil {
+		return ImportResponse{}, err
 	}
 
 	adapter, err := s.providers.Get(strings.TrimSpace(req.Kind))
@@ -199,24 +257,43 @@ func (s *PraxisCommandService) Import(ctx restate.Context, req ImportRequest) (I
 
 	// BuildImportKey constructs the canonical resource key (e.g.,
 	// "AWS::S3::Bucket/us-east-1/my-bucket") from the region and resource ID.
-	key, err := adapter.BuildImportKey(req.Region, req.ResourceID)
+	providerKey, err := adapter.BuildImportKey(req.Region, req.ResourceID)
 	if err != nil {
 		return ImportResponse{}, restate.TerminalError(err, 400)
 	}
-
-	// adapter.Import reads the resource's live state from the cloud provider.
-	// The adapter may use restate.Run internally to journal API calls.
-	status, outputs, err := adapter.Import(ctx, key, account, types.ImportRef{
-		ResourceID: req.ResourceID,
-		Mode:       req.Mode,
-		Account:    account,
+	key, err := provider.ScopeKey(accountIdentity.AccountID, providerKey)
+	if err != nil {
+		return ImportResponse{}, restate.TerminalError(err, 500)
+	}
+	owner := eventing.ResourceEventOwner{
+		ResourceKey:  key,
+		StreamKey:    key,
+		Workspace:    workspaceName,
+		Generation:   0,
+		ResourceName: req.ResourceID,
+		ResourceKind: strings.TrimSpace(req.Kind),
+	}
+	identityKey, err := eventing.ResourceIdentityKey(owner.ResourceKind, owner.ResourceKey)
+	if err != nil {
+		return ImportResponse{}, restate.TerminalError(err, 400)
+	}
+	result, err := restate.Object[types.ImportResponse](
+		ctx, eventing.ResourceEventOwnerServiceName, identityKey, "ImportStandalone",
+	).Request(orchestrator.StandaloneImportRequest{
+		Owner:   owner,
+		Account: account,
+		Ref: types.ImportRef{
+			ResourceID: req.ResourceID,
+			Mode:       req.Mode,
+			Account:    account,
+		},
 	})
 	if err != nil {
 		return ImportResponse{}, err
 	}
 
 	// Emit a structured audit event recording the import operation.
-	commandEvent, err := orchestrator.NewCommandImportEvent(key, req.Workspace, account, req.Region, req.ResourceID, req.Kind, time.Time{})
+	commandEvent, err := orchestrator.NewCommandImportEvent(key, workspaceName, account, req.Region, req.ResourceID, req.Kind, time.Time{})
 	if err != nil {
 		return ImportResponse{}, err
 	}
@@ -224,20 +301,5 @@ func (s *PraxisCommandService) Import(ctx restate.Context, req ImportRequest) (I
 		return ImportResponse{}, err
 	}
 
-	// Register a resource event owner so that the eventing subsystem knows
-	// this resource key belongs to a workspace and can route future events.
-	_, err = restate.WithRequestType[eventing.ResourceEventOwner, restate.Void](
-		restate.Object[restate.Void](ctx, eventing.ResourceEventOwnerServiceName, key, "Upsert"),
-	).Request(eventing.ResourceEventOwner{
-		StreamKey:    key,
-		Workspace:    req.Workspace,
-		Generation:   0, // Generation 0 indicates an imported (not deployed) resource.
-		ResourceName: req.ResourceID,
-		ResourceKind: req.Kind,
-	})
-	if err != nil {
-		return ImportResponse{}, err
-	}
-
-	return ImportResponse{Key: key, Status: status, Outputs: outputs}, nil
+	return result, nil
 }

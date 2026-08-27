@@ -200,6 +200,10 @@ func TestGetStatus_WithState_ExpiredCache(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 func TestGetCredentials_StaticSource_BootstrapsAndCaches(t *testing.T) {
+	fake := &fakeSTS{identity: &CallerIdentity{
+		Account: "123456789012",
+		ARN:     "arn:aws:iam::123456789012:user/test",
+	}}
 	bootstrap := &AccountsConfig{Accounts: map[string]AccountConfig{
 		"default": {
 			Region:           "us-east-1",
@@ -209,13 +213,14 @@ func TestGetCredentials_StaticSource_BootstrapsAndCaches(t *testing.T) {
 			EndpointURL:      "http://localhost:4566",
 		},
 	}}
-	svc := NewAuthService(bootstrap)
+	svc := NewAuthServiceWithFactory(bootstrap, fakeFactory(fake))
 
 	var captured *AuthState
 	mockCtx := mocks.NewMockContext(t)
 	mockCtx.EXPECT().Key().Return("default")
 	expectNoState(mockCtx)
 	mockCtx.EXPECT().RunAndReturn(testNow, nil) // journaledNow
+	mockCtx.EXPECT().RunAndExpect(mockCtx, fake.identity, nil)
 	captureSetState(mockCtx, &captured)
 
 	resp, err := svc.GetCredentials(restate.WithMockContext(mockCtx), "")
@@ -227,10 +232,12 @@ func TestGetCredentials_StaticSource_BootstrapsAndCaches(t *testing.T) {
 	assert.Empty(t, resp.ExpiresAt, "static credentials never expire")
 	assert.Equal(t, "us-east-1", resp.Region)
 	assert.Equal(t, "http://localhost:4566", resp.EndpointURL)
+	assert.Equal(t, "123456789012", resp.AccountID)
 
 	require.NotNil(t, captured, "handler must persist state")
 	require.NotNil(t, captured.CachedCredential)
 	assert.Equal(t, "AKID", captured.CachedCredential.AccessKeyID)
+	assert.Equal(t, "123456789012", captured.AccountID)
 	assert.Equal(t, testNow.Format(time.RFC3339), captured.LastRefresh)
 	assert.Empty(t, captured.Error)
 	assert.False(t, captured.RefreshScheduled, "static credentials need no refresh timer")
@@ -273,10 +280,12 @@ func TestGetCredentials_RoleSource_AssumesRoleThenServesFromCache(t *testing.T) 
 	assert.Equal(t, "ASIATEMP", resp.AccessKeyID)
 	assert.Equal(t, "TOKEN", resp.SessionToken)
 	assert.Equal(t, expiry.Format(time.RFC3339), resp.ExpiresAt)
+	assert.Equal(t, "123456789012", resp.AccountID)
 
 	require.NotNil(t, captured)
 	require.NotNil(t, captured.CachedCredential)
 	assert.Equal(t, expiry.Format(time.RFC3339), captured.CachedCredential.ExpiresAt)
+	assert.Equal(t, "123456789012", captured.AccountID)
 	assert.True(t, captured.RefreshScheduled)
 	assert.Equal(t, testNow.Format(time.RFC3339), captured.LastRefresh)
 
@@ -313,12 +322,14 @@ func TestGetCredentials_DefaultSource_ValidatesViaCallerIdentity(t *testing.T) {
 
 	assert.Equal(t, 1, fake.identityCalls)
 	assert.Equal(t, SourceDefaultChain, resp.Source)
+	assert.Equal(t, "123456789012", resp.AccountID)
 	assert.Empty(t, resp.AccessKeyID, "default-chain responses carry no inline keys")
 	assert.Equal(t, "us-east-1", resp.Region)
 
 	require.NotNil(t, captured)
 	require.NotNil(t, captured.CachedCredential)
 	assert.Equal(t, SourceDefaultChain, captured.CachedCredential.Source)
+	assert.Equal(t, "123456789012", captured.AccountID)
 }
 
 func TestGetCredentials_UnknownAlias_Terminal404(t *testing.T) {
@@ -459,6 +470,7 @@ func TestConfigure_ClearsCachedCredentialAndError(t *testing.T) {
 	svc := NewAuthService(nil)
 	st := &AuthState{
 		Config:           AccountConfig{Region: "us-east-1", CredentialSource: "static", AccessKeyID: "OLD", SecretAccessKey: "OLD"},
+		AccountID:        "123456789012",
 		CachedCredential: &CachedCredential{AccessKeyID: "OLD", SecretAccessKey: "OLD"},
 		RefreshScheduled: true,
 		Error:            "previous failure",
@@ -477,8 +489,40 @@ func TestConfigure_ClearsCachedCredentialAndError(t *testing.T) {
 	require.NotNil(t, captured)
 	assert.Equal(t, newCfg, captured.Config)
 	assert.Nil(t, captured.CachedCredential, "config change must invalidate the cache")
+	assert.Equal(t, "123456789012", captured.AccountID, "config changes must preserve the immutable account binding")
 	assert.False(t, captured.RefreshScheduled)
 	assert.Empty(t, captured.Error)
+}
+
+func TestGetCredentials_RejectsAliasRetarget(t *testing.T) {
+	fake := &fakeSTS{identity: &CallerIdentity{Account: "210987654321"}}
+	svc := NewAuthServiceWithFactory(nil, fakeFactory(fake))
+	state := &AuthState{
+		Config: AccountConfig{
+			Region:           "us-east-1",
+			CredentialSource: "static",
+			AccessKeyID:      "NEW",
+			SecretAccessKey:  "NEWSECRET",
+		},
+		AccountID: "123456789012",
+	}
+
+	var captured *AuthState
+	mockCtx := mocks.NewMockContext(t)
+	mockCtx.EXPECT().Key().Return("prod")
+	mockCtx.EXPECT().GetAndReturn("state", state)
+	mockCtx.EXPECT().RunAndReturn(testNow, nil)
+	mockCtx.EXPECT().RunAndExpect(mockCtx, fake.identity, nil)
+	captureSetState(mockCtx, &captured)
+
+	_, err := svc.GetCredentials(restate.WithMockContext(mockCtx), "")
+	require.Error(t, err)
+	assert.True(t, restate.IsTerminalError(err))
+	assert.Equal(t, restate.Code(409), restate.ErrorCode(err))
+	assert.Contains(t, err.Error(), "already bound")
+	require.NotNil(t, captured)
+	assert.Equal(t, "123456789012", captured.AccountID)
+	assert.Nil(t, captured.CachedCredential, "credentials for the wrong account must not be cached")
 }
 
 func TestConfigure_InvalidConfig_Terminal400(t *testing.T) {

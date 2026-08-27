@@ -39,6 +39,7 @@ import (
 	"encoding/json"
 	"time"
 
+	"github.com/shirvan/praxis/internal/eventing"
 	"github.com/shirvan/praxis/pkg/types"
 )
 
@@ -54,6 +55,9 @@ const (
 	// DeploymentRollbackWorkflowServiceName is the dedicated workflow used for
 	// rollback flows that delete only resources proven ready by the event store.
 	DeploymentRollbackWorkflowServiceName = "DeploymentRollbackWorkflow"
+
+	// StateMoveWorkflowServiceName durably coordinates cross-deployment moves.
+	StateMoveWorkflowServiceName = "StateMoveWorkflow"
 
 	// DeploymentStateServiceName is the Restate Virtual Object that stores the
 	// durable per-deployment lifecycle record.
@@ -71,6 +75,9 @@ const (
 	// SinkRouterServiceName fan-outs stored events to configured sinks.
 	SinkRouterServiceName = "SinkRouter"
 
+	// SinkDeliveryOutboxServiceName durably serializes delivery for one sink and deployment.
+	SinkDeliveryOutboxServiceName = "SinkDeliveryOutbox"
+
 	// NotificationSinkConfigServiceName stores registered notification sinks.
 	NotificationSinkConfigServiceName = "NotificationSinkConfig"
 
@@ -82,6 +89,10 @@ const (
 
 	// NotificationSinkConfigGlobalKey is the fixed key used by sink configuration.
 	NotificationSinkConfigGlobalKey = "global"
+
+	// SystemEventRetentionScope is the synthetic workspace used to schedule
+	// retention for global system streams that are absent from DeploymentIndex.
+	SystemEventRetentionScope = "__system__"
 
 	// ResourceIndexServiceName is the Restate Virtual Object for cross-deployment resource queries.
 	ResourceIndexServiceName = "ResourceIndex"
@@ -103,6 +114,10 @@ type DeploymentPlan struct {
 	// Account is the resolved AWS account name for all provider operations in
 	// this deployment.
 	Account string `json:"account,omitempty"`
+
+	// AccountID is the stable identity behind Account. Individual resources
+	// may override both fields through spec.account.
+	AccountID string `json:"accountId,omitempty"`
 
 	// Resources contains the fully rendered resource documents and their
 	// dependency metadata.
@@ -159,6 +174,12 @@ type PlanResource struct {
 	// Kind selects the typed provider adapter and underlying driver service.
 	Kind string `json:"kind"`
 
+	// Account is the credential alias selected for this resource.
+	Account string `json:"account"`
+
+	// AccountID is the stable AWS identity used in Key.
+	AccountID string `json:"accountId"`
+
 	// DriverService is a diagnostic field that records the target driver service
 	// name chosen by the command layer.
 	DriverService string `json:"driverService"`
@@ -181,6 +202,16 @@ type PlanResource struct {
 	// Lifecycle holds optional resource-level lifecycle rules parsed from the
 	// template. Nil when the template does not declare a lifecycle block.
 	Lifecycle *types.LifecyclePolicy `json:"lifecycle,omitempty"`
+}
+
+// StandaloneImportRequest is handled by ResourceEventOwnerObj so the ownership
+// claim and the driver import execute under one exclusive Virtual Object lock.
+// This prevents a deployment from promoting the generation-zero claim while
+// the import is still reading and persisting provider state.
+type StandaloneImportRequest struct {
+	Owner   eventing.ResourceEventOwner `json:"owner"`
+	Account string                      `json:"account"`
+	Ref     types.ImportRef             `json:"ref"`
 }
 
 // DeploymentState is the durable per-deployment lifecycle record stored in the
@@ -212,6 +243,7 @@ type ApprovalGate struct {
 type DeploymentState struct {
 	Key          string                    `json:"key"`
 	Account      string                    `json:"account,omitempty"`
+	AccountID    string                    `json:"accountId,omitempty"`
 	Workspace    string                    `json:"workspace,omitempty"`
 	Status       types.DeploymentStatus    `json:"status"`
 	TemplatePath string                    `json:"templatePath,omitempty"`
@@ -230,6 +262,8 @@ type DeploymentState struct {
 type ResourceState struct {
 	Name              string                         `json:"name"`
 	Kind              string                         `json:"kind"`
+	Account           string                         `json:"account"`
+	AccountID         string                         `json:"accountId"`
 	DriverService     string                         `json:"driverService,omitempty"`
 	Key               string                         `json:"key"`
 	DependsOn         []string                       `json:"dependsOn,omitempty"`
@@ -288,6 +322,28 @@ type MoveResourceRequest struct {
 	// name is preserved (useful for cross-deployment moves combined with a
 	// destination deployment key on the caller).
 	NewName string `json:"newName,omitempty"`
+}
+
+// CrossDeploymentMoveRequest is executed while the source deployment object
+// is exclusively locked. SourceGeneration makes an operation specific to the
+// deployment revision the caller inspected.
+type CrossDeploymentMoveRequest struct {
+	ResourceName     string `json:"resourceName"`
+	DestDeployment   string `json:"destDeployment"`
+	NewName          string `json:"newName,omitempty"`
+	SourceGeneration int64  `json:"sourceGeneration"`
+}
+
+// TransferredResource is the source payload accepted atomically by the
+// destination deployment. Outputs move with state; dependencies do not cross
+// deployment boundaries.
+type TransferredResource struct {
+	SourceDeployment   string         `json:"sourceDeployment"`
+	SourceWorkspace    string         `json:"sourceWorkspace,omitempty"`
+	SourceGeneration   int64          `json:"sourceGeneration"`
+	SourceResourceName string         `json:"sourceResourceName"`
+	Resource           ResourceState  `json:"resource"`
+	Outputs            map[string]any `json:"outputs,omitempty"`
 }
 
 // DeleteRequest is the input payload accepted by DeploymentDeleteWorkflow.Run.

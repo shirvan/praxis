@@ -337,7 +337,7 @@ func deployFromSavedPlan(ctx context.Context, flags *rootFlags, opts deployOpts)
 	}
 
 	resp, err := client.ApplySavedPlan(ctx, types.ApplySavedPlanRequest{
-		Plan:           saved.Plan,
+		SavedPlan:      saved,
 		OrphanRemoved:  opts.orphanRemoved,
 		MaxParallelism: opts.parallelism,
 		MaxRetries:     optionalInt(opts.maxRetries),

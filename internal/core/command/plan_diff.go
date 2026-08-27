@@ -25,6 +25,7 @@ import (
 
 	corediff "github.com/shirvan/praxis/internal/core/diff"
 	"github.com/shirvan/praxis/internal/core/orchestrator"
+	"github.com/shirvan/praxis/internal/core/provider"
 	"github.com/shirvan/praxis/pkg/types"
 )
 
@@ -58,7 +59,7 @@ func (s *PraxisCommandService) computeResourceDiffs(
 		resource := &resources[i]
 
 		if len(resource.Expressions) > 0 {
-			op, fields, resolvedKey, err := s.planExpressionResource(ctx, resource, account, liveOutputs)
+			op, fields, resolvedKey, err := s.planExpressionResource(ctx, resource, planResourceAccount(resource, account), liveOutputs)
 			if err != nil {
 				return nil, err
 			}
@@ -87,7 +88,7 @@ func (s *PraxisCommandService) computeResourceDiffs(
 			return nil, restate.TerminalError(err, 400)
 		}
 
-		op, fields, err := adapter.Plan(ctx, resource.Key, account, desiredSpec)
+		op, fields, err := adapter.Plan(ctx, resource.Key, planResourceAccount(resource, account), desiredSpec)
 		if err != nil {
 			return nil, err
 		}
@@ -221,12 +222,18 @@ func (s *PraxisCommandService) planExpressionResource(
 	// Build the resolved key from the hydrated spec for DISPLAY purposes.
 	// The adapter's Plan call uses resource.Key (the original unresolved key)
 	// because the deployment workflow stores driver VO state at that key.
-	resolvedKey, err := adapter.BuildKey(hydratedSpec)
+	providerKey, err := adapter.BuildKey(hydratedSpec)
 	if err != nil {
 		ctx.Log().Info("plan: BuildKey failed on hydrated spec, showing as create",
 			"resource", resource.Name, "kind", resource.Kind, "error", err)
 		fields := types.MaskSensitiveFieldDiffs(corediff.FieldDiffsFromJSON(resource.Spec), sensitive)
 		return types.OpCreate, fields, "", nil
+	}
+	resolvedKey, err := provider.ScopeKey(resource.AccountID, providerKey)
+	if err != nil {
+		return "", nil, "", restate.TerminalError(
+			fmt.Errorf("resource %q: scope hydrated key: %w", resource.Name, err), 500,
+		)
 	}
 
 	desiredSpec, err := adapter.DecodeSpec(hydratedSpec)
@@ -259,6 +266,13 @@ func (s *PraxisCommandService) planExpressionResource(
 	fields = annotateExpressionFields(fields, resource.Expressions)
 
 	return op, fields, resolvedKey, nil
+}
+
+func planResourceAccount(resource *orchestrator.PlanResource, fallback string) string {
+	if resource != nil && strings.TrimSpace(resource.Account) != "" {
+		return resource.Account
+	}
+	return fallback
 }
 
 // annotateExpressionFields replaces resolved values in field diffs with the

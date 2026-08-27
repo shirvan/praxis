@@ -99,13 +99,14 @@ func planFromFile(flags *rootFlags, templatePath string, vars []string, varsFile
 	ctx := context.Background()
 
 	resp, err := client.Plan(ctx, types.PlanRequest{
-		Template:      string(content),
-		Variables:     variables,
-		Account:       account,
-		Workspace:     workspace,
-		Targets:       targets,
-		TemplatePath:  templatePath,
-		DeploymentKey: deploymentKey,
+		Template:            string(content),
+		Variables:           variables,
+		Account:             account,
+		Workspace:           workspace,
+		Targets:             targets,
+		TemplatePath:        templatePath,
+		DeploymentKey:       deploymentKey,
+		ExportExecutionPlan: outFile != "",
 	})
 	if err != nil {
 		return err
@@ -115,6 +116,9 @@ func planFromFile(flags *rootFlags, templatePath string, vars []string, varsFile
 			return err
 		}
 	}
+	// Execution plans may contain resolved SSM values. Their only CLI output
+	// boundary is the mode-0600 saved-plan file requested with --out.
+	resp.ExecutionPlan = nil
 
 	if flags.outputFormat() == OutputJSON {
 		return printJSON(resp)
@@ -138,9 +142,6 @@ func planFromFile(flags *rootFlags, templatePath string, vars []string, varsFile
 	}
 	if outFile != "" {
 		renderer.writeLabelValue("Saved plan", 11, outFile)
-		if os.Getenv("PRAXIS_PLAN_SIGNING_KEY") == "" {
-			renderer.writeLabelValue("Warning", 11, "Saved plan is unsigned; set PRAXIS_PLAN_SIGNING_KEY to enable tamper detection")
-		}
 	}
 
 	return nil
@@ -159,12 +160,13 @@ func planFromTemplate(flags *rootFlags, templateName string, vars []string, vars
 	ctx := context.Background()
 
 	resp, err := client.PlanDeploy(ctx, types.PlanDeployRequest{
-		Template:      templateName,
-		Variables:     variables,
-		Account:       account,
-		Workspace:     workspace,
-		Targets:       targets,
-		DeploymentKey: deploymentKey,
+		Template:            templateName,
+		Variables:           variables,
+		Account:             account,
+		Workspace:           workspace,
+		Targets:             targets,
+		DeploymentKey:       deploymentKey,
+		ExportExecutionPlan: outFile != "",
 	})
 	if err != nil {
 		return err
@@ -174,6 +176,7 @@ func planFromTemplate(flags *rootFlags, templateName string, vars []string, vars
 			return err
 		}
 	}
+	resp.ExecutionPlan = nil
 
 	if flags.outputFormat() == OutputJSON {
 		return printJSON(resp)
@@ -196,9 +199,6 @@ func planFromTemplate(flags *rootFlags, templateName string, vars []string, vars
 	}
 	if outFile != "" {
 		renderer.writeLabelValue("Saved plan", 11, outFile)
-		if os.Getenv("PRAXIS_PLAN_SIGNING_KEY") == "" {
-			renderer.writeLabelValue("Warning", 11, "Saved plan is unsigned; set PRAXIS_PLAN_SIGNING_KEY to enable tamper detection")
-		}
 	}
 
 	return nil
@@ -220,8 +220,13 @@ func writeSavedPlan(path string, executionPlan *types.ExecutionPlan, diff *types
 		CreatedAt:    time.Now().UTC(),
 		TemplateHash: templateHash,
 	}
-	if signingKey := os.Getenv("PRAXIS_PLAN_SIGNING_KEY"); signingKey != "" {
-		saved.Signature = command.SignSavedPlanHash(saved.ContentHash, []byte(signingKey))
+	signingKey := os.Getenv("PRAXIS_PLAN_SIGNING_KEY")
+	if len(signingKey) < 32 {
+		return fmt.Errorf("PRAXIS_PLAN_SIGNING_KEY must contain at least 32 bytes to export a saved plan")
+	}
+	saved.Signature, err = command.SignSavedPlan(saved, []byte(signingKey))
+	if err != nil {
+		return err
 	}
 	return command.WriteSavedPlanFile(path, saved)
 }

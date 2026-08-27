@@ -3,10 +3,12 @@ package authservice
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/credentials"
+	stssdk "github.com/aws/aws-sdk-go-v2/service/sts"
 	restate "github.com/restatedev/sdk-go"
 
 	"github.com/shirvan/praxis/internal/core/auth"
@@ -21,6 +23,11 @@ type AuthClient interface {
 	// given account alias. The alias maps to a configured account in the
 	// AuthService; "default" is used when alias is empty.
 	GetCredentials(ctx restate.Context, accountAlias string) (aws.Config, error)
+
+	// GetAccountIdentity resolves the stable AWS account ID behind an
+	// operator-defined alias. Resource identity must use AccountID rather than
+	// the mutable alias.
+	GetAccountIdentity(ctx restate.Context, accountAlias string) (AccountIdentity, error)
 }
 
 // RestateAuthClient resolves credentials via Restate RPC to the Auth Service.
@@ -38,18 +45,35 @@ func NewAuthClient() *RestateAuthClient {
 // aws.Config from the returned credential data. The account alias defaults
 // to "default" when empty, which maps to the bootstrap account from env vars.
 func (c *RestateAuthClient) GetCredentials(ctx restate.Context, accountAlias string) (aws.Config, error) {
-	alias := accountAlias
-	if alias == "" {
-		alias = "default"
-	}
-
-	creds, err := restate.Object[CredentialResponse](ctx, ServiceName, alias, "GetCredentials").
-		Request(alias)
+	_, creds, err := c.credentialResponse(ctx, accountAlias)
 	if err != nil {
-		return aws.Config{}, fmt.Errorf("auth: get credentials for %q: %w", alias, err)
+		return aws.Config{}, err
 	}
 
 	return buildAWSConfig(creds)
+}
+
+func (c *RestateAuthClient) GetAccountIdentity(ctx restate.Context, accountAlias string) (AccountIdentity, error) {
+	alias, creds, err := c.credentialResponse(ctx, accountAlias)
+	if err != nil {
+		return AccountIdentity{}, err
+	}
+	if !validAWSAccountID(creds.AccountID) {
+		return AccountIdentity{}, fmt.Errorf("auth: account %q returned invalid AWS account ID %q", alias, creds.AccountID)
+	}
+	return AccountIdentity{Alias: alias, AccountID: creds.AccountID}, nil
+}
+
+func (*RestateAuthClient) credentialResponse(ctx restate.Context, accountAlias string) (string, CredentialResponse, error) {
+	alias := strings.TrimSpace(accountAlias)
+	if alias == "" {
+		alias = "default"
+	}
+	creds, err := restate.Object[CredentialResponse](ctx, ServiceName, alias, "GetCredentials").Request(alias)
+	if err != nil {
+		return alias, CredentialResponse{}, fmt.Errorf("auth: get credentials for %q: %w", alias, err)
+	}
+	return alias, creds, nil
 }
 
 // LocalAuthClient resolves credentials directly via auth.Registry.
@@ -66,6 +90,31 @@ func NewLocalAuthClient(registry *auth.Registry) *LocalAuthClient {
 
 func (c *LocalAuthClient) GetCredentials(_ restate.Context, accountAlias string) (aws.Config, error) {
 	return c.registry.Resolve(accountAlias)
+}
+
+func (c *LocalAuthClient) GetAccountIdentity(ctx restate.Context, accountAlias string) (AccountIdentity, error) {
+	alias := strings.TrimSpace(accountAlias)
+	if alias == "" {
+		alias = "default"
+	}
+	cfg, err := c.registry.Resolve(alias)
+	if err != nil {
+		return AccountIdentity{}, err
+	}
+	accountID, err := restate.Run(ctx, func(runCtx restate.RunContext) (string, error) {
+		result, err := stssdk.NewFromConfig(cfg).GetCallerIdentity(runCtx, &stssdk.GetCallerIdentityInput{})
+		if err != nil {
+			return "", fmt.Errorf("sts:GetCallerIdentity: %w", err)
+		}
+		return aws.ToString(result.Account), nil
+	})
+	if err != nil {
+		return AccountIdentity{}, fmt.Errorf("auth: resolve account identity for %q: %w", alias, err)
+	}
+	if !validAWSAccountID(accountID) {
+		return AccountIdentity{}, fmt.Errorf("auth: account %q returned invalid AWS account ID %q", alias, accountID)
+	}
+	return AccountIdentity{Alias: alias, AccountID: accountID}, nil
 }
 
 // buildAWSConfig reconstructs an aws.Config from a CredentialResponse.

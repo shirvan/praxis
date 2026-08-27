@@ -17,7 +17,7 @@ import (
 
 func TestReconcileCmd_Resource_NoDrift(t *testing.T) {
 	var gotPath string
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewServer(withResourceKeyResolution(t, func(w http.ResponseWriter, r *http.Request) {
 		gotPath = r.URL.Path
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(types.ReconcileResult{Drift: false, Correcting: false})
@@ -29,16 +29,16 @@ func TestReconcileCmd_Resource_NoDrift(t *testing.T) {
 		_, _, execErr = executeCmd(t, []string{"reconcile", "S3Bucket/my-bucket"}, srv.URL)
 	})
 	require.NoError(t, execErr)
-	assert.Equal(t, "/S3Bucket/my-bucket/Reconcile", gotPath)
+	assert.Equal(t, "/S3Bucket/123456789012~my-bucket/Reconcile", gotPath)
 
-	assert.Contains(t, out, "S3Bucket/my-bucket")
+	assert.Contains(t, out, "S3Bucket/123456789012~my-bucket")
 	assert.Contains(t, out, "no drift")
 	assert.Contains(t, out, "Resource is in sync — no drift detected.")
 }
 
 func TestReconcileCmd_Resource_DriftDetected(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		assert.Equal(t, "/S3Bucket/my-bucket/Reconcile", r.URL.Path)
+	srv := httptest.NewServer(withResourceKeyResolution(t, func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "/S3Bucket/123456789012~my-bucket/Reconcile", r.URL.Path)
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(types.ReconcileResult{Drift: true, Correcting: true})
 	}))
@@ -61,7 +61,7 @@ func TestReconcileCmd_Resource_DriftDetected(t *testing.T) {
 // extra path segments and Restate rejects the request.
 func TestReconcileCmd_Resource_SlashKeyIsEscaped(t *testing.T) {
 	var escapedPaths []string
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewServer(withResourceKeyResolution(t, func(w http.ResponseWriter, r *http.Request) {
 		escapedPaths = append(escapedPaths, r.URL.EscapedPath())
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(types.ReconcileResult{})
@@ -74,18 +74,18 @@ func TestReconcileCmd_Resource_SlashKeyIsEscaped(t *testing.T) {
 	})
 	require.NoError(t, execErr)
 	require.NotEmpty(t, escapedPaths)
-	assert.Equal(t, "/LogGroup/us-east-1~%2Fa%2Fb/Reconcile", escapedPaths[0])
+	assert.Equal(t, "/LogGroup/123456789012~us-east-1~%2Fa%2Fb/Reconcile", escapedPaths[0])
 }
 
 func TestReconcileCmd_Resource_ServerError(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewServer(withResourceKeyResolution(t, func(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "boom", http.StatusInternalServerError)
 	}))
 	defer srv.Close()
 
 	_, _, err := executeCmd(t, []string{"reconcile", "S3Bucket/my-bucket"}, srv.URL)
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "reconcile S3Bucket/my-bucket")
+	assert.Contains(t, err.Error(), "reconcile S3Bucket/123456789012~my-bucket")
 }
 
 func TestReconcileCmd_NoArgs(t *testing.T) {

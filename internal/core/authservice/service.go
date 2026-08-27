@@ -16,9 +16,11 @@ package authservice
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	awsarn "github.com/aws/aws-sdk-go-v2/aws/arn"
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/credentials"
 	restate "github.com/restatedev/sdk-go"
@@ -96,22 +98,31 @@ func (a *AuthService) GetCredentials(ctx restate.ObjectContext, _ string) (Crede
 	}
 
 	// Check cache validity for non-force requests
-	if isCacheValidAt(state.CachedCredential, now) {
-		return buildResponse(state.CachedCredential, cfg), nil
+	if isCacheValidAt(state.CachedCredential, now) && validAWSAccountID(state.AccountID) {
+		return buildResponse(state.CachedCredential, cfg, state.AccountID), nil
 	}
 
-	// Resolve fresh credentials
+	// Resolve fresh credentials. Once an alias has been used, it is permanently
+	// bound to that AWS account ID so existing driver state can never be
+	// retargeted to another account by a credential configuration change.
+	boundAccountID := state.AccountID
 	if err := a.resolveCredentials(ctx, state, cfg, alias, now); err != nil {
 		state.Error = err.Error()
 		restate.Set(ctx, "state", state)
 		return CredentialResponse{}, err
 	}
+	if err := enforceAccountBinding(state, boundAccountID, alias); err != nil {
+		state.Error = err.Error()
+		restate.Set(ctx, "state", state)
+		return CredentialResponse{}, err
+	}
+	a.scheduleCachedRefresh(ctx, state, now)
 
 	state.LastRefresh = now.Format(time.RFC3339)
 	state.Error = ""
 	restate.Set(ctx, "state", state)
 
-	return buildResponse(state.CachedCredential, cfg), nil
+	return buildResponse(state.CachedCredential, cfg, state.AccountID), nil
 }
 
 // RefreshCredentials force-refreshes credentials, ignoring the cache.
@@ -139,19 +150,27 @@ func (a *AuthService) RefreshCredentials(ctx restate.ObjectContext, _ string) (C
 	// Clear refresh flag — we're doing the refresh now
 	state.RefreshScheduled = false
 
-	// Always resolve fresh (ignore cache)
+	// Always resolve fresh (ignore cache), while preserving the immutable
+	// account binding established by the first successful resolution.
+	boundAccountID := state.AccountID
 	state.CachedCredential = nil
 	if err := a.resolveCredentials(ctx, state, cfg, alias, now); err != nil {
 		state.Error = err.Error()
 		restate.Set(ctx, "state", state)
 		return CredentialResponse{}, err
 	}
+	if err := enforceAccountBinding(state, boundAccountID, alias); err != nil {
+		state.Error = err.Error()
+		restate.Set(ctx, "state", state)
+		return CredentialResponse{}, err
+	}
+	a.scheduleCachedRefresh(ctx, state, now)
 
 	state.LastRefresh = now.Format(time.RFC3339)
 	state.Error = ""
 	restate.Set(ctx, "state", state)
 
-	return buildResponse(state.CachedCredential, cfg), nil
+	return buildResponse(state.CachedCredential, cfg, state.AccountID), nil
 }
 
 // GetStatus returns credential health without triggering a refresh (shared handler).
@@ -186,6 +205,7 @@ func (a *AuthService) GetStatus(ctx restate.ObjectSharedContext) (CredentialStat
 
 	status := CredentialStatus{
 		AccountAlias:     alias,
+		AccountID:        state.AccountID,
 		CredentialSource: state.Config.CredentialSource,
 		Region:           state.Config.Region,
 		Valid:            isCacheValid(state.CachedCredential),
@@ -252,7 +272,7 @@ func (a *AuthService) resolveConfig(ctx restate.ObjectContext, alias string) (Ac
 func (a *AuthService) resolveCredentials(ctx restate.ObjectContext, state *AuthState, cfg AccountConfig, alias string, now time.Time) error {
 	switch cfg.CredentialSource {
 	case "static":
-		return a.resolveStatic(state, cfg, alias)
+		return a.resolveStatic(ctx, state, cfg, alias)
 	case "role":
 		return a.resolveRole(ctx, state, cfg, alias, now)
 	case "", "default":
@@ -264,14 +284,27 @@ func (a *AuthService) resolveCredentials(ctx restate.ObjectContext, state *AuthS
 
 // resolveStatic validates and stores static (long-lived) AWS credentials.
 // Static credentials never expire, so no refresh timer is scheduled.
-func (a *AuthService) resolveStatic(state *AuthState, cfg AccountConfig, alias string) error {
+func (a *AuthService) resolveStatic(ctx restate.ObjectContext, state *AuthState, cfg AccountConfig, alias string) error {
 	if cfg.AccessKeyID == "" || cfg.SecretAccessKey == "" {
 		return restate.TerminalError(errMissingStaticCredentials(alias), 401)
+	}
+	baseCfg, err := resolveBaseConfig(cfg)
+	if err != nil {
+		authErr := errConfigLoad(alias, err)
+		if authErr.IsRetryable() {
+			return authErr
+		}
+		return restate.TerminalError(authErr, restate.Code(authErr.HTTPCode()))
+	}
+	accountID, err := a.resolveAccountID(ctx, baseCfg, alias)
+	if err != nil {
+		return err
 	}
 	state.CachedCredential = &CachedCredential{
 		AccessKeyID:     cfg.AccessKeyID,
 		SecretAccessKey: cfg.SecretAccessKey,
 	}
+	state.AccountID = accountID
 	return nil
 }
 
@@ -281,6 +314,12 @@ func (a *AuthService) resolveStatic(state *AuthState, cfg AccountConfig, alias s
 func (a *AuthService) resolveRole(ctx restate.ObjectContext, state *AuthState, cfg AccountConfig, alias string, now time.Time) error {
 	if cfg.RoleARN == "" {
 		return restate.TerminalError(errMissingRoleARN(alias), 401)
+	}
+	roleARN, err := awsarn.Parse(cfg.RoleARN)
+	if err != nil || !validAWSAccountID(roleARN.AccountID) {
+		return restate.TerminalError(
+			fmt.Errorf("account %q has role ARN without a valid AWS account ID: %q", alias, cfg.RoleARN), 400,
+		)
 	}
 
 	baseCfg, err := resolveBaseConfig(cfg)
@@ -321,8 +360,8 @@ func (a *AuthService) resolveRole(ctx restate.ObjectContext, state *AuthState, c
 		SessionToken:    creds.SessionToken,
 		ExpiresAt:       creds.ExpiresAt.UTC().Format(time.RFC3339),
 	}
+	state.AccountID = roleARN.AccountID
 
-	a.scheduleRefresh(ctx, state, creds.ExpiresAt, now)
 	return nil
 }
 
@@ -336,17 +375,7 @@ func (a *AuthService) resolveDefault(ctx restate.ObjectContext, state *AuthState
 		return restate.TerminalError(authErr, restate.Code(authErr.HTTPCode()))
 	}
 
-	stsAPI := a.stsFactory(baseCfg)
-
-	// Validate credentials work via GetCallerIdentity. Classify inside the
-	// callback — see resolveRole for why.
-	_, err = restate.Run(ctx, func(rc restate.RunContext) (*CallerIdentity, error) {
-		ident, err := stsAPI.GetCallerIdentity(rc)
-		if err != nil {
-			return nil, classifySTSError(errCredentialRetrieval(alias, err), err)
-		}
-		return ident, nil
-	})
+	accountID, err := a.resolveAccountID(ctx, baseCfg, alias)
 	if err != nil {
 		return err
 	}
@@ -357,7 +386,72 @@ func (a *AuthService) resolveDefault(ctx restate.ObjectContext, state *AuthState
 	state.CachedCredential = &CachedCredential{
 		Source: SourceDefaultChain,
 	}
+	state.AccountID = accountID
 	return nil
+}
+
+// resolveAccountID validates credentials and returns the stable AWS account
+// ID. The provider call is inside restate.Run so retries and replay preserve
+// the durable-execution boundary.
+func (a *AuthService) resolveAccountID(ctx restate.ObjectContext, cfg aws.Config, alias string) (string, error) {
+	stsAPI := a.stsFactory(cfg)
+	identity, err := restate.Run(ctx, func(rc restate.RunContext) (*CallerIdentity, error) {
+		identity, err := stsAPI.GetCallerIdentity(rc)
+		if err != nil {
+			return nil, classifySTSError(errCredentialRetrieval(alias, err), err)
+		}
+		return identity, nil
+	})
+	if err != nil {
+		return "", err
+	}
+	if identity == nil || !validAWSAccountID(identity.Account) {
+		return "", restate.TerminalError(
+			fmt.Errorf("account %q: STS returned an invalid account ID", alias), 500,
+		)
+	}
+	return identity.Account, nil
+}
+
+func validAWSAccountID(accountID string) bool {
+	accountID = strings.TrimSpace(accountID)
+	if len(accountID) != 12 {
+		return false
+	}
+	for _, ch := range accountID {
+		if ch < '0' || ch > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func enforceAccountBinding(state *AuthState, boundAccountID, alias string) error {
+	if state == nil || boundAccountID == "" || state.AccountID == boundAccountID {
+		return nil
+	}
+	resolvedAccountID := state.AccountID
+	state.AccountID = boundAccountID
+	state.CachedCredential = nil
+	state.RefreshScheduled = false
+	return restate.TerminalError(fmt.Errorf(
+		"account alias %q is already bound to AWS account %s and cannot be retargeted to %s; configure a new alias",
+		alias, boundAccountID, resolvedAccountID,
+	), 409)
+}
+
+// scheduleCachedRefresh runs only after immutable account binding succeeds, so
+// rejected credential retargeting cannot leave a self-perpetuating refresh
+// timer behind.
+func (a *AuthService) scheduleCachedRefresh(ctx restate.ObjectContext, state *AuthState, now time.Time) {
+	if state == nil || state.CachedCredential == nil || state.CachedCredential.ExpiresAt == "" {
+		return
+	}
+	expiresAt, err := time.Parse(time.RFC3339, state.CachedCredential.ExpiresAt)
+	if err != nil {
+		return
+	}
+	a.scheduleRefresh(ctx, state, expiresAt, now)
 }
 
 // classifySTSError wraps terminal STS failures in restate.TerminalError so
@@ -430,8 +524,9 @@ func isCacheValidAt(cached *CachedCredential, now time.Time) bool {
 
 // buildResponse maps cached credentials and account config into a
 // CredentialResponse suitable for JSON serialization over Restate RPC.
-func buildResponse(cached *CachedCredential, cfg AccountConfig) CredentialResponse {
+func buildResponse(cached *CachedCredential, cfg AccountConfig, accountID string) CredentialResponse {
 	resp := CredentialResponse{
+		AccountID:   accountID,
 		Region:      cfg.Region,
 		EndpointURL: cfg.EndpointURL,
 	}

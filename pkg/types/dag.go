@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"time"
 )
 
 // DeletionPolicy controls what happens to the underlying cloud resource when a
@@ -126,11 +127,76 @@ func ValidateLifecyclePolicy(policy LifecyclePolicy) error {
 		return fmt.Errorf("lifecycle.reconcile must be %q or %q", ReconcileModeAuto, ReconcileModeObserve)
 	}
 	for _, path := range policy.IgnoreChanges {
-		if path == "" || strings.HasPrefix(path, "spec.") || strings.HasPrefix(path, ".") || strings.HasSuffix(path, ".") || strings.Contains(path, "..") {
+		if strings.TrimSpace(path) != path || path == "" || strings.HasPrefix(path, "spec.") || strings.HasPrefix(path, ".") || strings.HasSuffix(path, ".") || strings.Contains(path, "..") {
 			return fmt.Errorf("lifecycle.ignoreChanges path %q must be a non-empty dot-separated path relative to spec", path)
 		}
 	}
+	if policy.DeletionPolicy != "" && policy.DeletionPolicy != DeletionPolicyDelete && policy.DeletionPolicy != DeletionPolicyOrphan {
+		return fmt.Errorf("lifecycle.deletionPolicy must be %q or %q", DeletionPolicyDelete, DeletionPolicyOrphan)
+	}
+	if policy.Retry != nil {
+		if policy.Retry.MaxRetries != nil && *policy.Retry.MaxRetries < 0 {
+			return fmt.Errorf("lifecycle.retry.maxRetries must be non-negative")
+		}
+		base, err := validateOptionalPositiveDuration("lifecycle.retry.baseDelay", policy.Retry.BaseDelay)
+		if err != nil {
+			return err
+		}
+		maximum, err := validateOptionalPositiveDuration("lifecycle.retry.maxDelay", policy.Retry.MaxDelay)
+		if err != nil {
+			return err
+		}
+		if base > 0 && maximum > 0 && base > maximum {
+			return fmt.Errorf("lifecycle.retry.baseDelay must not exceed maxDelay")
+		}
+	}
+	if policy.Timeouts != nil {
+		if _, err := validateOptionalPositiveDuration("lifecycle.timeouts.create", policy.Timeouts.Create); err != nil {
+			return err
+		}
+		if _, err := validateOptionalPositiveDuration("lifecycle.timeouts.update", policy.Timeouts.Update); err != nil {
+			return err
+		}
+		if _, err := validateOptionalPositiveDuration("lifecycle.timeouts.delete", policy.Timeouts.Delete); err != nil {
+			return err
+		}
+	}
+	if policy.Wait != nil {
+		poll, err := validateOptionalPositiveDuration("lifecycle.wait.pollInterval", policy.Wait.PollInterval)
+		if err != nil {
+			return err
+		}
+		maximum, err := validateOptionalPositiveDuration("lifecycle.wait.maxWait", policy.Wait.MaxWait)
+		if err != nil {
+			return err
+		}
+		if poll > 0 && maximum > 0 && poll > maximum {
+			return fmt.Errorf("lifecycle.wait.pollInterval must not exceed maxWait")
+		}
+	}
+	if policy.Recovery != nil {
+		if policy.Recovery.Mode != "" && policy.Recovery.Mode != RecoveryModeAutomatic && policy.Recovery.Mode != RecoveryModeManual {
+			return fmt.Errorf("lifecycle.recovery.mode must be %q or %q", RecoveryModeAutomatic, RecoveryModeManual)
+		}
+		if _, err := validateOptionalPositiveDuration("lifecycle.recovery.timeout", policy.Recovery.Timeout); err != nil {
+			return err
+		}
+	}
 	return nil
+}
+
+func validateOptionalPositiveDuration(field, value string) (time.Duration, error) {
+	if strings.TrimSpace(value) == "" {
+		return 0, nil
+	}
+	if strings.TrimSpace(value) != value {
+		return 0, fmt.Errorf("%s must not contain surrounding whitespace", field)
+	}
+	duration, err := time.ParseDuration(value)
+	if err != nil || duration <= 0 {
+		return 0, fmt.Errorf("%s must be a positive duration", field)
+	}
+	return duration, nil
 }
 
 // ProvisionRequest is the alpha driver Provision contract. Spec is raw JSON
@@ -156,6 +222,14 @@ type ResourceNode struct {
 
 	// Kind is the resource kind and maps directly to an adapter / driver service.
 	Kind string `json:"kind"`
+
+	// Account is the operator-defined alias used by the driver to resolve AWS
+	// credentials for this resource.
+	Account string `json:"account"`
+
+	// AccountID is the stable AWS account identity used to scope the driver key
+	// and cross-deployment ownership.
+	AccountID string `json:"accountId"`
 
 	// Key is the canonical Restate Virtual Object key for the target driver.
 	Key string `json:"key"`
