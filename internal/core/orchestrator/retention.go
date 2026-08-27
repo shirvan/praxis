@@ -28,8 +28,15 @@ import (
 const (
 	retentionScheduleStateKey = "retentionSchedules"
 	retentionSystemStreamBase = "__system__/retention/"
+	retentionSinkSystemStream = "__system__/sinks"
 	workspaceServiceName      = "WorkspaceService"
 )
+
+var defaultRetentionPolicy = retentionPolicySnapshot{
+	MaxAge:                 "90d",
+	MaxEventsPerDeployment: 10000,
+	SweepInterval:          "24h",
+}
 
 // retentionPolicySnapshot captures the workspace's event retention configuration
 // as loaded from the WorkspaceService.
@@ -91,6 +98,11 @@ func (b EventBus) RunRetentionSweep(ctx restate.ObjectContext, req RetentionSwee
 
 	policy, err := loadRetentionPolicy(ctx, workspace)
 	if err != nil {
+		// A queued sweep may outlive a deleted workspace. Treat deletion as
+		// cancellation and do not schedule another invocation.
+		if restate.ErrorCode(err) == 404 && workspace != SystemEventRetentionScope {
+			return RetentionSweepResult{Workspace: workspace}, nil
+		}
 		return RetentionSweepResult{Workspace: workspace}, err
 	}
 	now, err := currentTime(ctx)
@@ -108,11 +120,14 @@ func (b EventBus) RunRetentionSweep(ctx restate.ObjectContext, req RetentionSwee
 		"maxAge":    policy.MaxAge,
 	})
 
-	summaries, err := restate.WithRequestType[ListFilter, []types.DeploymentSummary](
-		restate.Object[[]types.DeploymentSummary](ctx, DeploymentIndexServiceName, DeploymentIndexGlobalKey, "List"),
-	).Request(ListFilter{Workspace: workspace})
-	if err != nil {
-		return RetentionSweepResult{Workspace: workspace}, err
+	var summaries []types.DeploymentSummary
+	if workspace != SystemEventRetentionScope {
+		summaries, err = restate.WithRequestType[ListFilter, []types.DeploymentSummary](
+			restate.Object[[]types.DeploymentSummary](ctx, DeploymentIndexServiceName, DeploymentIndexGlobalKey, "List"),
+		).Request(ListFilter{Workspace: workspace})
+		if err != nil {
+			return RetentionSweepResult{Workspace: workspace}, err
+		}
 	}
 
 	result := RetentionSweepResult{
@@ -120,18 +135,29 @@ func (b EventBus) RunRetentionSweep(ctx restate.ObjectContext, req RetentionSwee
 		DeploymentsScanned: len(summaries),
 	}
 	for _, summary := range summaries {
-		pruneResult, pruneErr := restate.WithRequestType[EventStorePruneRequest, EventStorePruneResult](
-			restate.Object[EventStorePruneResult](ctx, DeploymentEventStoreServiceName, summary.Key, "Prune"),
-		).Request(EventStorePruneRequest{
-			Before:    before,
-			MaxEvents: policy.MaxEventsPerDeployment,
-		})
+		pruneResult, pruneErr := pruneEventStream(ctx, summary.Key, before, policy.MaxEventsPerDeployment)
 		if pruneErr != nil {
 			result.FailedDeployments = append(result.FailedDeployments, summary.Key)
 			continue
 		}
 		if pruneResult.PrunedEvents > 0 {
 			result.DeploymentsPruned++
+		}
+		result.PrunedEvents += pruneResult.PrunedEvents
+		result.PrunedChunks += pruneResult.PrunedChunks
+	}
+
+	// Retention lifecycle events use a synthetic stream and global sink events
+	// use another; neither appears in DeploymentIndex, so prune them explicitly.
+	systemStreams := []string{retentionSystemStreamBase + workspace}
+	if workspace == SystemEventRetentionScope {
+		systemStreams = append(systemStreams, retentionSinkSystemStream)
+	}
+	for _, streamKey := range systemStreams {
+		pruneResult, pruneErr := pruneEventStream(ctx, streamKey, before, policy.MaxEventsPerDeployment)
+		if pruneErr != nil {
+			result.FailedDeployments = append(result.FailedDeployments, streamKey)
+			continue
 		}
 		result.PrunedEvents += pruneResult.PrunedEvents
 		result.PrunedChunks += pruneResult.PrunedChunks
@@ -174,7 +200,16 @@ func setRetentionScheduled(ctx restate.ObjectContext, workspace string, schedule
 
 // loadRetentionPolicy fetches the event retention policy from the workspace.
 func loadRetentionPolicy(ctx restate.Context, workspace string) (retentionPolicySnapshot, error) {
+	if workspace == SystemEventRetentionScope {
+		return defaultRetentionPolicy, nil
+	}
 	return restate.Object[retentionPolicySnapshot](ctx, workspaceServiceName, workspace, "GetEventRetention").Request(restate.Void{})
+}
+
+func pruneEventStream(ctx restate.Context, key string, before time.Time, maxEvents int) (EventStorePruneResult, error) {
+	return restate.WithRequestType[EventStorePruneRequest, EventStorePruneResult](
+		restate.Object[EventStorePruneResult](ctx, DeploymentEventStoreServiceName, key, "Prune"),
+	).Request(EventStorePruneRequest{Before: before, MaxEvents: maxEvents})
 }
 
 // parseRetentionDuration parses duration strings with extended support for "d"

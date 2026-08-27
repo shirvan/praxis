@@ -95,10 +95,14 @@ func (WorkspaceService) Configure(ctx restate.ObjectContext, cfg WorkspaceConfig
 
 	// Register in the global index.
 	restate.ObjectSend(ctx, WorkspaceIndexServiceName, WorkspaceIndexGlobalKey, "Register").Send(cfg.Name)
-	if cfg.Events != nil && cfg.Events.Retention != nil {
-		restate.ObjectSend(ctx, orchestrator.EventBusServiceName, orchestrator.EventBusGlobalKey, "ScheduleRetentionSweep").
-			Send(orchestrator.RetentionSweepRequest{Workspace: cfg.Name})
-	}
+	// Defaults are real retention policy, not just display values: every
+	// workspace gets a durable sweep schedule even without an explicit override.
+	restate.ObjectSend(ctx, orchestrator.EventBusServiceName, orchestrator.EventBusGlobalKey, "ScheduleRetentionSweep").
+		Send(orchestrator.RetentionSweepRequest{Workspace: cfg.Name})
+	// Global sink/system streams are not represented in DeploymentIndex, so a
+	// single synthetic scope owns their default-policy sweep loop.
+	restate.ObjectSend(ctx, orchestrator.EventBusServiceName, orchestrator.EventBusGlobalKey, "ScheduleRetentionSweep").
+		Send(orchestrator.RetentionSweepRequest{Workspace: orchestrator.SystemEventRetentionScope})
 
 	return nil
 }

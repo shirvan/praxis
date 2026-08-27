@@ -66,6 +66,7 @@ func setupVPCDriver(t *testing.T) (*ingress.Client, *ec2sdk.Client) {
 		restate.Reflect(orchestrator.ResourceEventOwnerObj{}),
 		restate.Reflect(orchestrator.ResourceEventBridge{}),
 		restate.Reflect(orchestrator.SinkRouter{}),
+		restate.Reflect(orchestrator.SinkDeliveryOutbox{}),
 		restate.Reflect(orchestrator.NewNotificationSinkConfig(absSchemaDir)),
 	)
 	return env.Ingress(), ec2Client
@@ -73,12 +74,15 @@ func setupVPCDriver(t *testing.T) (*ingress.Client, *ec2sdk.Client) {
 
 func registerVPCEventOwner(t *testing.T, client *ingress.Client, resourceKey, streamKey, resourceName string) {
 	t.Helper()
-	_, err := ingress.Object[eventing.ResourceEventOwner, restate.Void](
+	identityKey, err := eventing.ResourceIdentityKey(vpc.ServiceName, resourceKey)
+	require.NoError(t, err)
+	_, err = ingress.Object[eventing.ResourceEventOwner, eventing.ResourceOwnerClaimResult](
 		client,
 		eventing.ResourceEventOwnerServiceName,
-		resourceKey,
-		"Upsert",
+		identityKey,
+		"Claim",
 	).Request(t.Context(), eventing.ResourceEventOwner{
+		ResourceKey:  resourceKey,
 		StreamKey:    streamKey,
 		Workspace:    "integration",
 		Generation:   1,

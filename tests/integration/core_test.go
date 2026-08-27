@@ -88,6 +88,8 @@ type coreTestEnv struct {
 	env *restatetest.TestEnvironment
 }
 
+const integrationPlanSigningKey = "praxis-integration-plan-signing-key-32-bytes"
+
 // setupCoreStack boots the entire in-process Praxis stack:
 //
 //  1. Builds a Moto-backed AWS config (same pattern as existing driver
@@ -132,7 +134,9 @@ func setupCoreStack(t *testing.T, extraServices ...restate.ServiceDefinition) *c
 	require.NoError(t, err, "resolving absolute schema dir")
 
 	cfg := config.Config{
-		SchemaDir: absSchemaDir,
+		SchemaDir:       absSchemaDir,
+		PlanSigningKey:  integrationPlanSigningKey,
+		SavedPlanMaxAge: time.Hour,
 	}
 
 	// --- Command service + orchestrator instances ---
@@ -158,6 +162,8 @@ func setupCoreStack(t *testing.T, extraServices ...restate.ServiceDefinition) *c
 		restate.Reflect(deleteWorkflow),
 		// Rollback workflow
 		restate.Reflect(rollbackWorkflow),
+		// Cross-deployment state move workflow
+		restate.Reflect(orchestrator.StateMoveWorkflow{}),
 		// Durable deployment state
 		restate.Reflect(orchestrator.DeploymentStateObj{}),
 		// Global deployment index
@@ -167,9 +173,10 @@ func setupCoreStack(t *testing.T, extraServices ...restate.ServiceDefinition) *c
 		// CloudEvents event system
 		restate.Reflect(orchestrator.NewEventBus(absSchemaDir)),
 		restate.Reflect(orchestrator.DeploymentEventStore{}),
-		restate.Reflect(orchestrator.ResourceEventOwnerObj{}),
+		restate.Reflect(orchestrator.NewResourceEventOwnerObj(providers)),
 		restate.Reflect(orchestrator.ResourceEventBridge{}),
 		restate.Reflect(orchestrator.SinkRouter{}),
+		restate.Reflect(orchestrator.SinkDeliveryOutbox{}),
 		restate.Reflect(orchestrator.NewNotificationSinkConfig(absSchemaDir)),
 		// Template registry
 		restate.Reflect(registry.TemplateRegistry{}),
@@ -817,18 +824,31 @@ func TestCore_ApplySavedPlan_E2E(t *testing.T) {
 	planResp, err := ingress.Service[command.PlanRequest, command.PlanResponse](
 		env.ingress, "PraxisCommandService", "Plan",
 	).Request(t.Context(), command.PlanRequest{
-		Template:      simpleS3Template(bucketName),
-		DeploymentKey: deployKey,
-		Variables:     accountVariables(),
+		Template:            simpleS3Template(bucketName),
+		DeploymentKey:       deployKey,
+		Variables:           accountVariables(),
+		ExportExecutionPlan: true,
 	})
 	require.NoError(t, err)
 	require.NotNil(t, planResp.ExecutionPlan, "plan response should carry a saveable execution plan")
 	require.Equal(t, deployKey, planResp.ExecutionPlan.DeploymentKey)
 	require.NotEmpty(t, planResp.ExecutionPlan.Resources)
+	contentHash, err := command.ComputeSavedPlanHash(*planResp.ExecutionPlan)
+	require.NoError(t, err)
+	saved := types.SavedPlan{
+		Version:      command.SavedPlanVersion,
+		Plan:         *planResp.ExecutionPlan,
+		Diff:         planResp.Plan,
+		ContentHash:  contentHash,
+		CreatedAt:    time.Now().UTC(),
+		TemplateHash: planResp.TemplateHash,
+	}
+	saved.Signature, err = command.SignSavedPlan(saved, []byte(integrationPlanSigningKey))
+	require.NoError(t, err)
 
 	deployResp, err := ingress.Service[command.ApplySavedPlanRequest, command.DeployResponse](
 		env.ingress, "PraxisCommandService", "ApplySavedPlan",
-	).Request(t.Context(), command.ApplySavedPlanRequest{Plan: *planResp.ExecutionPlan})
+	).Request(t.Context(), command.ApplySavedPlanRequest{SavedPlan: saved})
 	require.NoError(t, err)
 	require.Equal(t, deployKey, deployResp.DeploymentKey)
 
@@ -840,13 +860,44 @@ func TestCore_ApplySavedPlan_E2E(t *testing.T) {
 	require.NoError(t, err, "the planned bucket must exist after applying the saved plan")
 }
 
+func TestCore_Plan_OmitsExecutionPlanByDefault(t *testing.T) {
+	env := setupCoreStack(t)
+	bucketName := uniqueName(t, "noexecplan")
+	resp, err := ingress.Service[command.PlanRequest, command.PlanResponse](
+		env.ingress, "PraxisCommandService", "Plan",
+	).Request(t.Context(), command.PlanRequest{
+		Template:  simpleS3Template(bucketName),
+		Variables: accountVariables(),
+	})
+	require.NoError(t, err)
+	require.NotNil(t, resp.Plan)
+	assert.Nil(t, resp.ExecutionPlan)
+}
+
 // TestCore_ApplySavedPlan_RejectsEmptyPlan guards the saved-plan validation.
 func TestCore_ApplySavedPlan_RejectsEmptyPlan(t *testing.T) {
 	env := setupCoreStack(t)
-	_, err := ingress.Service[command.ApplySavedPlanRequest, command.DeployResponse](
+	plan := types.ExecutionPlan{
+		DeploymentKey: "empty-plan-key",
+		Account:       integrationAccountName,
+		AccountID:     "123456789012",
+		TemplatePath:  "inline://template.cue",
+	}
+	contentHash, err := command.ComputeSavedPlanHash(plan)
+	require.NoError(t, err)
+	saved := types.SavedPlan{
+		Version:      command.SavedPlanVersion,
+		Plan:         plan,
+		ContentHash:  contentHash,
+		CreatedAt:    time.Now().UTC(),
+		TemplateHash: strings.Repeat("0", 64),
+	}
+	saved.Signature, err = command.SignSavedPlan(saved, []byte(integrationPlanSigningKey))
+	require.NoError(t, err)
+	_, err = ingress.Service[command.ApplySavedPlanRequest, command.DeployResponse](
 		env.ingress, "PraxisCommandService", "ApplySavedPlan",
 	).Request(t.Context(), command.ApplySavedPlanRequest{
-		Plan: types.ExecutionPlan{DeploymentKey: "empty-plan-key"},
+		SavedPlan: saved,
 	})
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "no resources")
@@ -916,10 +967,7 @@ func TestCore_Apply_SubmitGuardRejectsBusyDeployment(t *testing.T) {
 	// a workflow — a deterministic stand-in for an in-flight deployment.
 	_, err := ingress.Object[orchestrator.DeploymentPlan, int64](
 		env.ingress, orchestrator.DeploymentStateServiceName, deployKey, "InitDeployment",
-	).Request(t.Context(), orchestrator.DeploymentPlan{
-		Key:       deployKey,
-		CreatedAt: time.Now().UTC(),
-	})
+	).Request(t.Context(), validIntegrationDeploymentPlan(deployKey, ""))
 	require.NoError(t, err)
 
 	_, err = ingress.Service[command.ApplyRequest, command.ApplyResponse](
@@ -1049,7 +1097,7 @@ func TestCore_Apply_KeyPairPrivateMaterialIsNotPublicOutput(t *testing.T) {
 	assert.NotContains(t, string(stateJSON), "BEGIN PRIVATE KEY")
 	assert.NotContains(t, string(stateJSON), "BEGIN RSA PRIVATE KEY")
 
-	driverKey := "us-east-1~" + keyPairName
+	driverKey := integrationAccountID + "~us-east-1~" + keyPairName
 	stored, err := ingress.Object[restate.Void, driverkeypair.KeyPairOutputs](
 		env.ingress, driverkeypair.ServiceName, driverKey, "GetOutputs",
 	).Request(t.Context(), restate.Void{})
@@ -1414,11 +1462,11 @@ func TestCore_EventBusRejectsInvalidLifecycleData(t *testing.T) {
 		orchestrator.DeploymentStateServiceName,
 		deployKey,
 		"InitDeployment",
-	).Request(t.Context(), orchestrator.DeploymentPlan{
-		Key:       deployKey,
-		Workspace: workspaceName,
-		CreatedAt: createdAt,
-	})
+	).Request(t.Context(), func() orchestrator.DeploymentPlan {
+		plan := validIntegrationDeploymentPlan(deployKey, workspaceName)
+		plan.CreatedAt = createdAt
+		return plan
+	}())
 	require.NoError(t, err)
 
 	event := cloudevents.NewEvent(cloudevents.VersionV1)
@@ -1919,6 +1967,70 @@ func TestCore_RetentionSweep_Prunes(t *testing.T) {
 	).Request(t.Context(), "dev.praxis.system.retention.")
 	require.NoError(t, err)
 	require.NotEmpty(t, retentionEvents, "retention sweep should emit system retention events")
+
+	// Repeating the same prune is idempotent, and appends continue at the
+	// monotonic sequence after the first-active chunk cursor advances.
+	repeated, err := ingress.Object[orchestrator.EventStorePruneRequest, orchestrator.EventStorePruneResult](
+		env.ingress,
+		orchestrator.DeploymentEventStoreServiceName,
+		deployKey,
+		"Prune",
+	).Request(t.Context(), orchestrator.EventStorePruneRequest{
+		Before:    time.Now().Add(-24 * time.Hour).UTC(),
+		MaxEvents: 100,
+	})
+	require.NoError(t, err)
+	assert.Zero(t, repeated.PrunedEvents)
+	seedEvent(time.Now().UTC(), "post-prune event")
+	afterAppend, err := ingress.Object[int64, []orchestrator.SequencedCloudEvent](
+		env.ingress,
+		orchestrator.DeploymentEventStoreServiceName,
+		deployKey,
+		"ListSince",
+	).Request(t.Context(), int64(0))
+	require.NoError(t, err)
+	require.NotEmpty(t, afterAppend)
+	assert.Equal(t, beforeEvents[len(beforeEvents)-1].Sequence+1, afterAppend[len(afterAppend)-1].Sequence)
+}
+
+func TestCore_RetentionSweep_PrunesGlobalSystemStreams(t *testing.T) {
+	env := setupCoreStack(t)
+	oldTime := time.Now().Add(-100 * 24 * time.Hour).UTC()
+	for index := range 100 {
+		event, err := orchestrator.NewSystemSinkRegisteredEvent(
+			fmt.Sprintf("old-sink-%d", index), orchestrator.SinkTypeWebhook, oldTime.Add(time.Duration(index)*time.Second),
+		)
+		require.NoError(t, err)
+		_, err = ingress.Object[cloudevents.Event, restate.Void](
+			env.ingress, orchestrator.EventBusServiceName, orchestrator.EventBusGlobalKey, "Emit",
+		).Request(t.Context(), event)
+		require.NoError(t, err)
+	}
+
+	result, err := ingress.Object[orchestrator.RetentionSweepRequest, orchestrator.RetentionSweepResult](
+		env.ingress, orchestrator.EventBusServiceName, orchestrator.EventBusGlobalKey, "RunRetentionSweep",
+	).Request(t.Context(), orchestrator.RetentionSweepRequest{Workspace: orchestrator.SystemEventRetentionScope})
+	require.NoError(t, err)
+	assert.GreaterOrEqual(t, result.PrunedEvents, 100)
+
+	events, err := ingress.Object[int64, []orchestrator.SequencedCloudEvent](
+		env.ingress, orchestrator.DeploymentEventStoreServiceName, url.PathEscape("__system__/sinks"), "ListSince",
+	).Request(t.Context(), int64(0))
+	require.NoError(t, err)
+	assert.Empty(t, events)
+
+	fresh, err := orchestrator.NewSystemSinkRegisteredEvent("fresh-sink", orchestrator.SinkTypeWebhook, time.Now().UTC())
+	require.NoError(t, err)
+	_, err = ingress.Object[cloudevents.Event, restate.Void](
+		env.ingress, orchestrator.EventBusServiceName, orchestrator.EventBusGlobalKey, "Emit",
+	).Request(t.Context(), fresh)
+	require.NoError(t, err)
+	events, err = ingress.Object[int64, []orchestrator.SequencedCloudEvent](
+		env.ingress, orchestrator.DeploymentEventStoreServiceName, url.PathEscape("__system__/sinks"), "ListSince",
+	).Request(t.Context(), int64(0))
+	require.NoError(t, err)
+	require.Len(t, events, 1)
+	assert.Equal(t, int64(101), events[0].Sequence)
 }
 
 func orchestratorEventExtension(record orchestrator.SequencedCloudEvent, key string) string {
@@ -2011,6 +2123,29 @@ func TestCore_Import_S3(t *testing.T) {
 	require.NotEmpty(t, resp.Outputs, "import should return driver outputs")
 	assert.Equal(t, bucketName, resp.Outputs["bucketName"],
 		"outputs should include the bucket name")
+}
+
+func TestCore_ResolveResourceKey_UsesVerifiedAccountIdentity(t *testing.T) {
+	env := setupCoreStack(t)
+
+	resolved, err := ingress.Service[types.ResolveResourceKeyRequest, types.ResolveResourceKeyResponse](
+		env.ingress, "PraxisCommandService", "ResolveResourceKey",
+	).Request(t.Context(), types.ResolveResourceKeyRequest{
+		Kind:    "S3Bucket",
+		Key:     "orders-artifacts",
+		Account: integrationAccountName,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, integrationAccountID+"~orders-artifacts", resolved.Key)
+
+	alreadyScoped, err := ingress.Service[types.ResolveResourceKeyRequest, types.ResolveResourceKeyResponse](
+		env.ingress, "PraxisCommandService", "ResolveResourceKey",
+	).Request(t.Context(), types.ResolveResourceKeyRequest{
+		Kind: "S3Bucket",
+		Key:  resolved.Key,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, resolved.Key, alreadyScoped.Key)
 }
 
 // TestCore_Delete_MultiResource verifies that delete processes resources
@@ -2270,11 +2405,7 @@ func TestCore_EventStore_TypeAndResourceFilters(t *testing.T) {
 		orchestrator.DeploymentStateServiceName,
 		deployKey,
 		"InitDeployment",
-	).Request(t.Context(), orchestrator.DeploymentPlan{
-		Key:       deployKey,
-		Workspace: workspaceName,
-		CreatedAt: time.Now().UTC(),
-	})
+	).Request(t.Context(), validIntegrationDeploymentPlan(deployKey, workspaceName))
 	require.NoError(t, err)
 
 	// Emit a mix of event types and severities

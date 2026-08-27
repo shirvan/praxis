@@ -68,6 +68,7 @@ func setupDriverEventingEnvWithRecovery(t *testing.T, coreRecovery bool, service
 		restate.Reflect(orchestrator.ResourceEventOwnerObj{}),
 		restate.Reflect(orchestrator.ResourceEventBridge{}),
 		restate.Reflect(orchestrator.SinkRouter{}),
+		restate.Reflect(orchestrator.SinkDeliveryOutbox{}),
 		restate.Reflect(orchestrator.NewNotificationSinkConfig(absSchemaDir)),
 	}
 	if coreRecovery {
@@ -84,12 +85,15 @@ func setupDriverEventingEnvWithRecovery(t *testing.T, coreRecovery bool, service
 
 func registerDriftEventOwner(t *testing.T, client *ingress.Client, resourceKey, streamKey, resourceName, resourceKind string) {
 	t.Helper()
-	_, err := ingress.Object[eventing.ResourceEventOwner, restate.Void](
+	identityKey, err := eventing.ResourceIdentityKey(resourceKind, resourceKey)
+	require.NoError(t, err)
+	_, err = ingress.Object[eventing.ResourceEventOwner, eventing.ResourceOwnerClaimResult](
 		client,
 		eventing.ResourceEventOwnerServiceName,
-		resourceKey,
-		"Upsert",
+		identityKey,
+		"Claim",
 	).Request(t.Context(), eventing.ResourceEventOwner{
+		ResourceKey:  resourceKey,
 		StreamKey:    streamKey,
 		Workspace:    "integration",
 		Generation:   1,

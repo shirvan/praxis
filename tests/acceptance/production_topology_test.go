@@ -27,6 +27,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/credentials"
 	ec2sdk "github.com/aws/aws-sdk-go-v2/service/ec2"
 	s3sdk "github.com/aws/aws-sdk-go-v2/service/s3"
+	stssdk "github.com/aws/aws-sdk-go-v2/service/sts"
 	smithyhttp "github.com/aws/smithy-go/transport/http"
 	"github.com/stretchr/testify/require"
 
@@ -48,6 +49,7 @@ type topology struct {
 	motoURL    string
 	ec2        *ec2sdk.Client
 	s3         *s3sdk.Client
+	sts        *stssdk.Client
 }
 
 type servicesResponse struct {
@@ -99,7 +101,17 @@ func newTopology(t *testing.T) *topology {
 		motoURL:    motoURL,
 		ec2:        ec2sdk.NewFromConfig(awsCfg),
 		s3:         s3sdk.NewFromConfig(awsCfg, func(options *s3sdk.Options) { options.UsePathStyle = true }),
+		sts:        stssdk.NewFromConfig(awsCfg),
 	}
+}
+
+func (env *topology) scopedResourceKey(t *testing.T, providerKey string) string {
+	t.Helper()
+	identity, err := env.sts.GetCallerIdentity(t.Context(), &stssdk.GetCallerIdentityInput{})
+	require.NoError(t, err, "resolve the provider account used by the acceptance topology")
+	key, err := provider.ScopeKey(aws.ToString(identity.Account), providerKey)
+	require.NoError(t, err)
+	return key
 }
 
 func (env *topology) requireHealthy(t *testing.T) {
@@ -145,6 +157,7 @@ func (env *topology) requireProductionServices(t *testing.T) {
 		"DeploymentWorkflow",
 		"DeploymentDeleteWorkflow",
 		"DeploymentRollbackWorkflow",
+		"StateMoveWorkflow",
 		"DeploymentStateObj",
 		"DeploymentIndex",
 		"ResourceIndex",
@@ -156,6 +169,7 @@ func (env *topology) requireProductionServices(t *testing.T) {
 		"ResourceEventOwner",
 		"ResourceEventBridge",
 		"SinkRouter",
+		"SinkDeliveryOutbox",
 		"NotificationSinkConfig",
 	}
 	for _, name := range expectedCore {

@@ -172,10 +172,11 @@ type EventQuery struct {
 // numbered chunk keys exist; ActiveCount caches the live event total so Count()
 // can return without scanning all chunks.
 type eventStoreMeta struct {
-	NextSequence int64 `json:"nextSequence"`
-	ActiveCount  int64 `json:"activeCount,omitempty"`
-	ChunkCount   int   `json:"chunkCount"`
-	ChunkSize    int   `json:"chunkSize"`
+	NextSequence     int64 `json:"nextSequence"`
+	ActiveCount      int64 `json:"activeCount,omitempty"`
+	FirstActiveChunk int   `json:"firstActiveChunk,omitempty"`
+	ChunkCount       int   `json:"chunkCount"`
+	ChunkSize        int   `json:"chunkSize"`
 }
 
 // SinkFilter controls which events a notification sink receives. All non-empty
@@ -214,6 +215,7 @@ const (
 type NotificationSink struct {
 	Name                   string            `json:"name"`
 	Type                   string            `json:"type"`
+	Generation             int64             `json:"generation,omitempty"`
 	URL                    string            `json:"url,omitempty"`
 	Target                 string            `json:"target,omitempty"`
 	Handler                string            `json:"handler,omitempty"`
@@ -257,6 +259,7 @@ type SinkCircuitStatus struct {
 // state and delivery counters.
 type SinkDeliveryUpdate struct {
 	Name       string `json:"name"`
+	Generation int64  `json:"generation,omitempty"`
 	Succeeded  bool   `json:"succeeded"`
 	OccurredAt string `json:"occurredAt,omitempty"`
 	Error      string `json:"error,omitempty"`

@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -52,9 +53,9 @@ func TestSinkRouterDeliver_ResolvesSSMHeaders(t *testing.T) {
 	absSchemaDir, err := filepath.Abs(filepath.Join("..", "..", "..", "schemas"))
 	require.NoError(t, err)
 
-	var authorizationHeader string
+	authorizationHeaders := make(chan string, 1)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		authorizationHeader = r.Header.Get("Authorization")
+		authorizationHeaders <- r.Header.Get("Authorization")
 		w.WriteHeader(http.StatusAccepted)
 	}))
 	defer server.Close()
@@ -64,6 +65,7 @@ func TestSinkRouterDeliver_ResolvesSSMHeaders(t *testing.T) {
 		restate.Reflect(DeploymentEventStore{}),
 		restate.Reflect(NewNotificationSinkConfig(absSchemaDir)),
 		restate.Reflect(SinkRouter{}),
+		restate.Reflect(SinkDeliveryOutbox{}),
 	)
 	client := env.Ingress()
 
@@ -100,19 +102,209 @@ func TestSinkRouterDeliver_ResolvesSSMHeaders(t *testing.T) {
 		"Deliver",
 	).Request(t.Context(), SequencedCloudEvent{Sequence: 1, Event: event})
 	require.NoError(t, err)
-	assert.Equal(t, "Bearer resolved-secret", authorizationHeader)
+	require.Eventually(t, func() bool {
+		select {
+		case header := <-authorizationHeaders:
+			return header == "Bearer resolved-secret"
+		default:
+			return false
+		}
+	}, 10*time.Second, 50*time.Millisecond)
 }
 
-func TestSinkRouter_RestateRPC(t *testing.T) {
+func TestRedactSinkHeadersForRead(t *testing.T) {
+	original := NotificationSink{Headers: map[string]string{
+		"Authorization": "Bearer plaintext-token",
+		"X-Secret":      "ssm:///praxis/sinks/token",
+		"X-Embedded":    "Bearer ssm:///praxis/sinks/bearer",
+	}}
+
+	redacted := redactSinkHeadersForRead(original)
+
+	assert.Equal(t, "<redacted>", redacted.Headers["Authorization"])
+	assert.Equal(t, "ssm:///praxis/sinks/token", redacted.Headers["X-Secret"])
+	assert.Equal(t, "<redacted>", redacted.Headers["X-Embedded"])
+	assert.Equal(t, "Bearer plaintext-token", original.Headers["Authorization"], "redaction must not mutate stored config")
+}
+
+func TestSinkDeliveryOutbox_RetriesInOrderAndDeduplicates(t *testing.T) {
 	absSchemaDir, err := filepath.Abs(filepath.Join("..", "..", "..", "schemas"))
 	require.NoError(t, err)
+
+	var (
+		mu         sync.Mutex
+		attempts   = make(map[string]int)
+		acceptedID []string
+	)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var event cloudevents.Event
+		if decodeErr := json.NewDecoder(r.Body).Decode(&event); decodeErr != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		mu.Lock()
+		attempts[event.ID()]++
+		attempt := attempts[event.ID()]
+		if event.ID() == "evt-1" && attempt == 1 {
+			mu.Unlock()
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		acceptedID = append(acceptedID, event.ID())
+		mu.Unlock()
+		w.WriteHeader(http.StatusAccepted)
+	}))
+	defer server.Close()
 
 	env := restatetest.Start(t,
 		restate.Reflect(NewEventBus(absSchemaDir)),
 		restate.Reflect(DeploymentEventStore{}),
 		restate.Reflect(NewNotificationSinkConfig(absSchemaDir)),
 		restate.Reflect(SinkRouter{}),
-		restate.Reflect(rpcSinkTarget{}),
+		restate.Reflect(SinkDeliveryOutbox{}),
+	)
+	client := env.Ingress()
+
+	_, err = ingress.Object[NotificationSink, restate.Void](
+		client, NotificationSinkConfigServiceName, NotificationSinkConfigGlobalKey, "Upsert",
+	).Request(t.Context(), NotificationSink{
+		Name: "ordered-webhook", Type: SinkTypeWebhook, URL: server.URL,
+		Retry: RetryPolicy{MaxAttempts: 1, BackoffMs: 100},
+	})
+	require.NoError(t, err)
+
+	first := testSinkRecord(t, "evt-1", 1)
+	second := testSinkRecord(t, "evt-2", 2)
+	for _, record := range []SequencedCloudEvent{first, second, second} {
+		_, err = ingress.Service[SequencedCloudEvent, restate.Void](
+			client, SinkRouterServiceName, "Deliver",
+		).Request(t.Context(), record)
+		require.NoError(t, err)
+	}
+
+	require.Eventually(t, func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return len(acceptedID) == 2
+	}, 15*time.Second, 50*time.Millisecond)
+	mu.Lock()
+	assert.Equal(t, []string{"evt-1", "evt-2"}, acceptedID)
+	assert.Equal(t, map[string]int{"evt-1": 2, "evt-2": 1}, attempts)
+	mu.Unlock()
+
+	require.Eventually(t, func() bool {
+		sink, getErr := ingress.Object[string, *NotificationSink](
+			client, NotificationSinkConfigServiceName, NotificationSinkConfigGlobalKey, "Get",
+		).Request(t.Context(), "ordered-webhook")
+		return getErr == nil && sink != nil && sink.DeliveredCount == 2 && sink.FailedCount == 1
+	}, 10*time.Second, 50*time.Millisecond)
+}
+
+func TestSinkDeliveryOutbox_RecreatedSinkCancelsRemovedGeneration(t *testing.T) {
+	absSchemaDir, err := filepath.Abs(filepath.Join("..", "..", "..", "schemas"))
+	require.NoError(t, err)
+
+	oldAttempts := make(chan struct{}, 8)
+	oldServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		oldAttempts <- struct{}{}
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	t.Cleanup(oldServer.Close)
+
+	var (
+		mu          sync.Mutex
+		newAccepted []string
+	)
+	newServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var event cloudevents.Event
+		if decodeErr := json.NewDecoder(r.Body).Decode(&event); decodeErr != nil {
+			http.Error(w, decodeErr.Error(), http.StatusBadRequest)
+			return
+		}
+		mu.Lock()
+		newAccepted = append(newAccepted, event.ID())
+		mu.Unlock()
+		w.WriteHeader(http.StatusAccepted)
+	}))
+	t.Cleanup(newServer.Close)
+
+	env := restatetest.Start(t,
+		restate.Reflect(NewEventBus(absSchemaDir)),
+		restate.Reflect(DeploymentEventStore{}),
+		restate.Reflect(NewNotificationSinkConfig(absSchemaDir)),
+		restate.Reflect(SinkRouter{}),
+		restate.Reflect(SinkDeliveryOutbox{}),
+	)
+	client := env.Ingress()
+	upsert := func(url string) {
+		_, upsertErr := ingress.Object[NotificationSink, restate.Void](
+			client, NotificationSinkConfigServiceName, NotificationSinkConfigGlobalKey, "Upsert",
+		).Request(t.Context(), NotificationSink{
+			Name: "replaceable-webhook", Type: SinkTypeWebhook, URL: url,
+			Retry: RetryPolicy{MaxAttempts: 1, BackoffMs: 100},
+		})
+		require.NoError(t, upsertErr)
+	}
+
+	upsert(oldServer.URL)
+	_, err = ingress.Service[SequencedCloudEvent, restate.Void](
+		client, SinkRouterServiceName, "Deliver",
+	).Request(t.Context(), testSinkRecord(t, "old-generation", 1))
+	require.NoError(t, err)
+	select {
+	case <-oldAttempts:
+	case <-time.After(10 * time.Second):
+		t.Fatal("old sink did not receive its first attempt")
+	}
+
+	_, err = ingress.Object[string, restate.Void](
+		client, NotificationSinkConfigServiceName, NotificationSinkConfigGlobalKey, "Remove",
+	).Request(t.Context(), "replaceable-webhook")
+	require.NoError(t, err)
+	upsert(newServer.URL)
+	_, err = ingress.Service[SequencedCloudEvent, restate.Void](
+		client, SinkRouterServiceName, "Deliver",
+	).Request(t.Context(), testSinkRecord(t, "new-generation", 2))
+	require.NoError(t, err)
+
+	require.Eventually(t, func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return len(newAccepted) == 1
+	}, 10*time.Second, 50*time.Millisecond)
+	mu.Lock()
+	assert.Equal(t, []string{"new-generation"}, newAccepted)
+	mu.Unlock()
+}
+
+func testSinkRecord(t *testing.T, id string, sequence int64) SequencedCloudEvent {
+	t.Helper()
+	event := cloudevents.NewEvent(cloudevents.VersionV1)
+	event.SetID(id)
+	event.SetSource("/praxis/default/outbox-deployment")
+	event.SetType(EventTypeDeploymentStarted)
+	event.SetTime(time.Now().UTC())
+	event.SetExtension(EventExtensionDeployment, "outbox-deployment")
+	event.SetExtension(EventExtensionWorkspace, "default")
+	event.SetExtension(EventExtensionGeneration, int64(1))
+	event.SetExtension(EventExtensionCategory, EventCategoryLifecycle)
+	event.SetExtension(EventExtensionSeverity, EventSeverityInfo)
+	require.NoError(t, event.SetData(cloudevents.ApplicationJSON, map[string]any{"message": id}))
+	return SequencedCloudEvent{Sequence: sequence, Event: event}
+}
+
+func TestSinkRouter_RestateRPC(t *testing.T) {
+	absSchemaDir, err := filepath.Abs(filepath.Join("..", "..", "..", "schemas"))
+	require.NoError(t, err)
+
+	received := make(chan string, 1)
+	env := restatetest.Start(t,
+		restate.Reflect(NewEventBus(absSchemaDir)),
+		restate.Reflect(DeploymentEventStore{}),
+		restate.Reflect(NewNotificationSinkConfig(absSchemaDir)),
+		restate.Reflect(SinkRouter{}),
+		restate.Reflect(SinkDeliveryOutbox{}),
+		restate.Reflect(rpcSinkTarget{received: received}),
 	)
 	client := env.Ingress()
 
@@ -149,15 +341,23 @@ func TestSinkRouter_RestateRPC(t *testing.T) {
 		"Deliver",
 	).Request(t.Context(), SequencedCloudEvent{Sequence: 1, Event: event})
 	require.NoError(t, err)
-	// The send is fire-and-forget, so we just verify no error occurred
+	select {
+	case id := <-received:
+		assert.Equal(t, "evt-rpc-1", id)
+	case <-time.After(10 * time.Second):
+		t.Fatal("Restate RPC sink did not acknowledge the event")
+	}
 }
 
 // rpcSinkTarget is a minimal Restate service used as a target for restate_rpc sink tests.
-type rpcSinkTarget struct{}
+type rpcSinkTarget struct {
+	received chan string
+}
 
 func (rpcSinkTarget) ServiceName() string { return "RPCSinkTarget" }
 
-func (rpcSinkTarget) Receive(_ restate.Context, _ SequencedCloudEvent) error {
+func (r rpcSinkTarget) Receive(_ restate.Context, record SequencedCloudEvent) error {
+	r.received <- record.Event.ID()
 	return nil
 }
 

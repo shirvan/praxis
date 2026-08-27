@@ -53,7 +53,7 @@ func (DeploymentEventStore) Append(ctx restate.ObjectContext, event cloudevents.
 		return SequencedCloudEvent{}, err
 	}
 	if meta == nil {
-		meta = &eventStoreMeta{ChunkSize: defaultEventChunkSize}
+		meta = &eventStoreMeta{ChunkSize: defaultEventChunkSize, FirstActiveChunk: 1}
 	}
 	if meta.ChunkSize <= 0 {
 		meta.ChunkSize = defaultEventChunkSize
@@ -62,6 +62,10 @@ func (DeploymentEventStore) Append(ctx restate.ObjectContext, event cloudevents.
 	if chunkIndex == 0 {
 		chunkIndex = 1
 		meta.ChunkCount = 1
+		meta.FirstActiveChunk = 1
+	}
+	if meta.FirstActiveChunk <= 0 {
+		meta.FirstActiveChunk = 1
 	}
 
 	chunkKey := eventChunkKey(chunkIndex)
@@ -105,7 +109,7 @@ func (DeploymentEventStore) ListSince(ctx restate.ObjectSharedContext, seq int64
 	}
 
 	out := make([]SequencedCloudEvent, 0)
-	for index := 1; index <= meta.ChunkCount; index++ {
+	for index := firstActiveEventChunk(meta); index <= meta.ChunkCount; index++ {
 		chunk, err := restate.Get[[]SequencedCloudEvent](ctx, eventChunkKey(index))
 		if err != nil {
 			return nil, err
@@ -251,11 +255,12 @@ func (DeploymentEventStore) Prune(ctx restate.ObjectContext, req EventStorePrune
 	}
 
 	type chunkInfo struct {
+		index   int
 		key     string
 		records []SequencedCloudEvent
 	}
 	chunks := make([]chunkInfo, 0, meta.ChunkCount)
-	for index := 1; index <= meta.ChunkCount; index++ {
+	for index := firstActiveEventChunk(meta); index <= meta.ChunkCount; index++ {
 		chunkKey := eventChunkKey(index)
 		chunk, chunkErr := restate.Get[[]SequencedCloudEvent](ctx, chunkKey)
 		if chunkErr != nil {
@@ -264,10 +269,11 @@ func (DeploymentEventStore) Prune(ctx restate.ObjectContext, req EventStorePrune
 		if len(chunk) == 0 {
 			continue
 		}
-		chunks = append(chunks, chunkInfo{key: chunkKey, records: chunk})
+		chunks = append(chunks, chunkInfo{index: index, key: chunkKey, records: chunk})
 	}
 	if len(chunks) == 0 {
 		meta.ActiveCount = 0
+		meta.FirstActiveChunk = max(1, meta.ChunkCount)
 		restate.Set(ctx, "meta", meta)
 		return EventStorePruneResult{DeploymentKey: restate.Key(ctx)}, nil
 	}
@@ -279,7 +285,7 @@ func (DeploymentEventStore) Prune(ctx restate.ObjectContext, req EventStorePrune
 		eligibleByAge := !req.Before.IsZero() && chunk.records[len(chunk.records)-1].Event.Time().Before(req.Before)
 		eligibleByCount := req.MaxEvents > 0 && remaining > int64(req.MaxEvents)
 		if !eligibleByAge && !eligibleByCount {
-			continue
+			break
 		}
 		prunedChunks = append(prunedChunks, chunk)
 		prunedCount += len(chunk.records)
@@ -297,6 +303,9 @@ func (DeploymentEventStore) Prune(ctx restate.ObjectContext, req EventStorePrune
 		remaining = 0
 	}
 	meta.ActiveCount = remaining
+	nextActive := prunedChunks[len(prunedChunks)-1].index + 1
+	nextActive = min(nextActive, meta.ChunkCount)
+	meta.FirstActiveChunk = max(1, nextActive)
 	restate.Set(ctx, "meta", meta)
 
 	return EventStorePruneResult{
@@ -305,4 +314,14 @@ func (DeploymentEventStore) Prune(ctx restate.ObjectContext, req EventStorePrune
 		PrunedChunks:    len(prunedChunks),
 		RemainingEvents: remaining,
 	}, nil
+}
+
+func firstActiveEventChunk(meta *eventStoreMeta) int {
+	if meta == nil || meta.FirstActiveChunk <= 0 {
+		return 1
+	}
+	if meta.ChunkCount > 0 && meta.FirstActiveChunk > meta.ChunkCount {
+		return meta.ChunkCount
+	}
+	return meta.FirstActiveChunk
 }

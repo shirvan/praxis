@@ -8,20 +8,25 @@
 //     circuit breaker, and exposes CRUD + health endpoints.
 //
 //   - SinkRouter (stateless Service): receives sequenced CloudEvents from the
-//     EventBus and fans them out to all matching sinks. Each delivery attempt
-//     is wrapped in restate.Run for durable execution, with configurable retries
-//     and exponential backoff.
+//     EventBus and durably enqueues them for all matching sinks.
+//
+//   - SinkDeliveryOutbox (Virtual Object, keyed by sink + deployment): delivers
+//     one stream in sequence and does not advance its cursor until the external
+//     destination acknowledges the event.
 //
 // Sink types: webhook (HTTP POST with CloudEvent JSON body) and restate_rpc
-// (Restate service-to-service send, the extension hook for custom consumers).
+// (acknowledged Restate service-to-service request, the extension hook for
+// custom consumers).
 //
 // Circuit breaker: after 3 consecutive failures, a sink enters "open" state
-// for 5 minutes. During this window, deliveries are silently skipped.
+// for 5 minutes. Outboxes pause durably during this window, then resume with
+// the oldest unacknowledged event.
 package orchestrator
 
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -52,6 +57,17 @@ type NotificationSinkConfig struct {
 type sinkDeliveryAttempt struct {
 	Error string `json:"error,omitempty"`
 }
+
+// SinkDeliveryEnvelope is the durable handoff from the router to one keyed
+// delivery stream. The sink configuration is deliberately looked up at
+// delivery time so endpoint rotations can recover already-queued events.
+type SinkDeliveryEnvelope struct {
+	SinkName       string              `json:"sinkName"`
+	SinkGeneration int64               `json:"sinkGeneration,omitempty"`
+	Record         SequencedCloudEvent `json:"record"`
+}
+
+const sinkGenerationStateKey = "sink-generations"
 
 // sinkHeaderResolver resolves SSM parameter references in sink headers.
 type sinkHeaderResolver interface {
@@ -101,6 +117,11 @@ func (n *NotificationSinkConfig) Upsert(ctx restate.ObjectContext, sink Notifica
 	if err := cuevalidate.DecodeFile(n.schemaDir, "notifications/sink.cue", "#NotificationSink", sinkValidationInput(sink), &normalized); err != nil {
 		return restate.TerminalError(fmt.Errorf("invalid sink config: %w", err), 400)
 	}
+	if normalized.Type == SinkTypeWebhook {
+		if _, err := validateWebhookEndpoint(normalized.URL); err != nil {
+			return restate.TerminalError(fmt.Errorf("invalid sink config: %w", err), 400)
+		}
+	}
 	entries, err := restate.Get[map[string]NotificationSink](ctx, "entries")
 	if err != nil {
 		return err
@@ -108,9 +129,28 @@ func (n *NotificationSinkConfig) Upsert(ctx restate.ObjectContext, sink Notifica
 	if entries == nil {
 		entries = make(map[string]NotificationSink)
 	}
+	generations, err := restate.Get[map[string]int64](ctx, sinkGenerationStateKey)
+	if err != nil {
+		return err
+	}
+	if generations == nil {
+		generations = make(map[string]int64)
+	}
 	normalized.Retry = normalizeRetryPolicy(normalized.Retry)
 	if existing, ok := entries[normalized.Name]; ok {
 		preserveSinkRuntime(&normalized, existing)
+		if normalized.Generation <= 0 {
+			normalized.Generation = max(generations[normalized.Name], int64(1))
+			generations[normalized.Name] = normalized.Generation
+			restate.Set(ctx, sinkGenerationStateKey, generations)
+		}
+	} else {
+		normalized.Generation = generations[normalized.Name] + 1
+		if normalized.Generation <= 0 {
+			normalized.Generation = 1
+		}
+		generations[normalized.Name] = normalized.Generation
+		restate.Set(ctx, sinkGenerationStateKey, generations)
 	}
 	if strings.TrimSpace(normalized.DeliveryState) == "" {
 		normalized.DeliveryState = SinkDeliveryStateHealthy
@@ -179,8 +219,23 @@ func (*NotificationSinkConfig) Remove(ctx restate.ObjectContext, name string) er
 	return EmitCloudEvent(ctx, event)
 }
 
-// Get returns a single sink by name, or nil if not found.
+// Get returns a single sink by name with plaintext header values redacted.
 func (*NotificationSinkConfig) Get(ctx restate.ObjectSharedContext, name string) (*NotificationSink, error) {
+	sink, err := getStoredSink(ctx, name)
+	if err != nil || sink == nil {
+		return sink, err
+	}
+	redacted := redactSinkHeadersForRead(*sink)
+	return &redacted, nil
+}
+
+// GetForDelivery returns the stored sink including header values. The
+// production binding keeps this handler ingress-private for router/outbox use.
+func (*NotificationSinkConfig) GetForDelivery(ctx restate.ObjectSharedContext, name string) (*NotificationSink, error) {
+	return getStoredSink(ctx, name)
+}
+
+func getStoredSink(ctx restate.ObjectSharedContext, name string) (*NotificationSink, error) {
 	entries, err := restate.Get[map[string]NotificationSink](ctx, "entries")
 	if err != nil {
 		return nil, err
@@ -195,13 +250,43 @@ func (*NotificationSinkConfig) Get(ctx restate.ObjectSharedContext, name string)
 	return &sink, nil
 }
 
-// List returns all sinks in deterministic order.
+// List returns all sinks in deterministic order with plaintext header values
+// redacted. SSM references remain visible because they are secret pointers.
 func (*NotificationSinkConfig) List(ctx restate.ObjectSharedContext) ([]NotificationSink, error) {
 	entries, err := restate.Get[map[string]NotificationSink](ctx, "entries")
 	if err != nil {
 		return nil, err
 	}
+	result := stableSinkList(entries)
+	for i := range result {
+		result[i] = redactSinkHeadersForRead(result[i])
+	}
+	return result, nil
+}
+
+// ListForDelivery returns complete sink configurations to the internal router.
+func (*NotificationSinkConfig) ListForDelivery(ctx restate.ObjectSharedContext) ([]NotificationSink, error) {
+	entries, err := restate.Get[map[string]NotificationSink](ctx, "entries")
+	if err != nil {
+		return nil, err
+	}
 	return stableSinkList(entries), nil
+}
+
+func redactSinkHeadersForRead(sink NotificationSink) NotificationSink {
+	if len(sink.Headers) == 0 {
+		return sink
+	}
+	redacted := make(map[string]string, len(sink.Headers))
+	for key, value := range sink.Headers {
+		if strings.HasPrefix(strings.TrimSpace(value), "ssm:///") {
+			redacted[key] = value
+		} else {
+			redacted[key] = "<redacted>"
+		}
+	}
+	sink.Headers = redacted
+	return sink
 }
 
 // UpdateDeliveryState records a delivery success or failure for a named sink,
@@ -220,6 +305,11 @@ func (*NotificationSinkConfig) UpdateDeliveryState(ctx restate.ObjectContext, up
 	}
 	sink, ok := entries[update.Name]
 	if !ok {
+		return nil
+	}
+	if update.Generation != sink.Generation {
+		// A delivery from a removed registration must not mutate the health of a
+		// later sink that happens to reuse the same name.
 		return nil
 	}
 	occurredAt := strings.TrimSpace(update.OccurredAt)
@@ -266,9 +356,10 @@ func (*NotificationSinkConfig) Health(ctx restate.ObjectSharedContext) (Notifica
 	return summarizeSinkHealth(entries, time.Now().UTC()), nil
 }
 
-// SinkRouter is a stateless Restate Service that delivers CloudEvents to
-// registered notification sinks. It fetches the current sink list from
-// NotificationSinkConfig on each delivery request.
+// SinkRouter is a stateless Restate Service that routes CloudEvents to durable
+// per-sink, per-deployment outboxes. EventBus invokes it synchronously from its
+// globally serialized stream, preserving enqueue order without blocking on an
+// external endpoint.
 type SinkRouter struct{}
 
 // ServiceName returns the Restate service name for the sink router.
@@ -276,40 +367,163 @@ func (SinkRouter) ServiceName() string {
 	return SinkRouterServiceName
 }
 
-// Deliver fans out a single event to all matching sinks. Sinks whose filter
-// doesn't match or whose circuit breaker is open are silently skipped.
-// Delivery failures are logged and recorded in sink delivery state but do not
-// fail the overall operation.
+// Deliver durably enqueues a single event for every currently matching sink.
+// Circuit state is handled by the outbox so an open circuit pauses delivery
+// instead of dropping the event.
 func (SinkRouter) Deliver(ctx restate.Context, record SequencedCloudEvent) error {
-	sinks, err := restate.Object[[]NotificationSink](ctx, NotificationSinkConfigServiceName, NotificationSinkConfigGlobalKey, "List").Request(restate.Void{})
+	sinks, err := restate.Object[[]NotificationSink](ctx, NotificationSinkConfigServiceName, NotificationSinkConfigGlobalKey, "ListForDelivery").Request(restate.Void{})
 	if err != nil {
 		return err
 	}
-	now, err := currentTime(ctx)
-	if err != nil {
-		return err
+	deploymentKey := strings.TrimSpace(eventStringExtension(record.Event, EventExtensionDeployment))
+	if deploymentKey == "" {
+		return restate.TerminalError(fmt.Errorf("sink delivery event is missing deployment extension"), 400)
 	}
 	for i := range sinks {
 		if !sinkMatchesEvent(sinks[i].Filter, record.Event) {
 			continue
 		}
-		if sinkCircuitOpen(sinks[i], now) {
-			log.Printf("[sink-router] skipping sink %q: circuit breaker open (event %s seq %d)", sinks[i].Name, record.Event.Type(), record.Sequence)
-			continue
+		key, keyErr := sinkDeliveryOutboxKey(sinks[i].Name, deploymentKey)
+		if keyErr != nil {
+			return restate.TerminalError(keyErr, 400)
 		}
-		if err := deliverToSink(ctx, sinks[i], record); err != nil {
-			log.Printf("[sink-router] delivery failed for sink %q (event %s seq %d): %v", sinks[i].Name, record.Event.Type(), record.Sequence, err)
-			continue
-		}
+		restate.ObjectSend(ctx, SinkDeliveryOutboxServiceName, key, "Deliver").Send(SinkDeliveryEnvelope{
+			SinkName:       sinks[i].Name,
+			SinkGeneration: sinks[i].Generation,
+			Record:         record,
+		})
 	}
 	return nil
+}
+
+// SinkDeliveryOutbox is a Virtual Object whose key identifies exactly one
+// sink/deployment stream. Object serialization supplies ordering; the durable
+// cursor supplies deduplication after acknowledgement.
+type SinkDeliveryOutbox struct{}
+
+// ServiceName returns the Restate service name for durable sink delivery.
+func (SinkDeliveryOutbox) ServiceName() string { return SinkDeliveryOutboxServiceName }
+
+// Deliver retries one event until it is acknowledged or the sink is removed.
+// Later events for the same sink/deployment remain queued behind this handler.
+func (SinkDeliveryOutbox) Deliver(ctx restate.ObjectContext, envelope SinkDeliveryEnvelope) error {
+	deploymentKey := strings.TrimSpace(eventStringExtension(envelope.Record.Event, EventExtensionDeployment))
+	expectedKey, err := sinkDeliveryOutboxKey(envelope.SinkName, deploymentKey)
+	if err != nil {
+		return restate.TerminalError(err, 400)
+	}
+	if restate.Key(ctx) != expectedKey {
+		return restate.TerminalError(fmt.Errorf("sink delivery key does not match envelope"), 400)
+	}
+	if envelope.Record.Sequence <= 0 {
+		return restate.TerminalError(fmt.Errorf("sink delivery sequence must be positive"), 400)
+	}
+	lastDelivered, err := restate.Get[int64](ctx, "last-delivered-sequence")
+	if err != nil {
+		return err
+	}
+	if envelope.Record.Sequence <= lastDelivered {
+		return nil
+	}
+
+	for {
+		sink, getErr := getNotificationSink(ctx, envelope.SinkName)
+		if getErr != nil {
+			return getErr
+		}
+		if sink == nil {
+			// Removing a sink explicitly cancels its queued deliveries. Advance the
+			// cursor so recreating the same name cannot resurrect an old event.
+			setSinkDeliveryCursor(ctx, envelope.Record.Sequence)
+			return nil
+		}
+		if sink.Generation != envelope.SinkGeneration {
+			// Removal followed by recreation creates a new generation. Old queued
+			// work belongs to the removed registration and is explicitly cancelled.
+			setSinkDeliveryCursor(ctx, envelope.Record.Sequence)
+			return nil
+		}
+
+		now, nowErr := currentTime(ctx)
+		if nowErr != nil {
+			return nowErr
+		}
+		if delay := sinkCircuitDelay(*sink, now); delay > 0 {
+			if sleepErr := restate.Sleep(ctx, delay); sleepErr != nil {
+				return sleepErr
+			}
+			continue
+		}
+
+		if deliveryErr := deliverToSink(ctx, *sink, envelope.Record); deliveryErr == nil {
+			setSinkDeliveryCursor(ctx, envelope.Record.Sequence)
+			return nil
+		} else {
+			log.Printf("[sink-outbox] delivery failed for sink %q (event %s seq %d): %v", envelope.SinkName, envelope.Record.Event.Type(), envelope.Record.Sequence, deliveryErr)
+		}
+
+		// UpdateDeliveryState may have opened the shared circuit. Refresh it so
+		// this invocation durably sleeps through the full cooldown; otherwise
+		// use the configured retry delay before beginning a new attempt cycle.
+		refreshed, refreshErr := getNotificationSink(ctx, envelope.SinkName)
+		if refreshErr != nil {
+			return refreshErr
+		}
+		if refreshed == nil {
+			setSinkDeliveryCursor(ctx, envelope.Record.Sequence)
+			return nil
+		}
+		now, nowErr = currentTime(ctx)
+		if nowErr != nil {
+			return nowErr
+		}
+		delay := sinkCircuitDelay(*refreshed, now)
+		if delay <= 0 {
+			delay = time.Duration(normalizeRetryPolicy(refreshed.Retry).BackoffMs) * time.Millisecond
+		}
+		if sleepErr := restate.Sleep(ctx, delay); sleepErr != nil {
+			return sleepErr
+		}
+	}
+}
+
+func sinkDeliveryOutboxKey(sinkName, deploymentKey string) (string, error) {
+	sinkName = strings.TrimSpace(sinkName)
+	deploymentKey = strings.TrimSpace(deploymentKey)
+	if sinkName == "" || deploymentKey == "" {
+		return "", fmt.Errorf("sink name and deployment key are required")
+	}
+	return sinkName + "~" + base64.RawURLEncoding.EncodeToString([]byte(deploymentKey)), nil
+}
+
+func getNotificationSink(ctx restate.Context, name string) (*NotificationSink, error) {
+	return restate.WithRequestType[string, *NotificationSink](
+		restate.Object[*NotificationSink](ctx, NotificationSinkConfigServiceName, NotificationSinkConfigGlobalKey, "GetForDelivery"),
+	).Request(name)
+}
+
+func setSinkDeliveryCursor(ctx restate.ObjectContext, sequence int64) {
+	if sequence > 0 {
+		restate.Set(ctx, "last-delivered-sequence", sequence)
+	}
+}
+
+func sinkCircuitDelay(sink NotificationSink, now time.Time) time.Duration {
+	if strings.TrimSpace(sink.CircuitOpenUntil) == "" {
+		return 0
+	}
+	openUntil, err := time.Parse(time.RFC3339, sink.CircuitOpenUntil)
+	if err != nil || !openUntil.After(now) {
+		return 0
+	}
+	return openUntil.Sub(now)
 }
 
 // Test sends a synthetic test event to a named sink to verify connectivity.
 // Returns an error if the sink's circuit is open or delivery fails.
 func (SinkRouter) Test(ctx restate.Context, sinkName string) error {
 	sink, err := restate.WithRequestType[string, *NotificationSink](
-		restate.Object[*NotificationSink](ctx, NotificationSinkConfigServiceName, NotificationSinkConfigGlobalKey, "Get"),
+		restate.Object[*NotificationSink](ctx, NotificationSinkConfigServiceName, NotificationSinkConfigGlobalKey, "GetForDelivery"),
 	).Request(sinkName)
 	if err != nil {
 		return err
@@ -350,17 +564,22 @@ func (SinkRouter) Test(ctx restate.Context, sinkName string) error {
 }
 
 // deliverToSink dispatches a single event to one sink with retry logic.
-// For restate_rpc sinks, delivery is a Restate service-to-service send.
+// For restate_rpc sinks, delivery is an acknowledged service-to-service call.
 // For HTTP-based sinks, deliverWithRetry handles retries and backoff.
 // On success or failure, the sink's delivery state is updated.
 func deliverToSink(ctx restate.Context, sink NotificationSink, record SequencedCloudEvent) error {
-	// restate_rpc sinks deliver via Restate service call instead of HTTP
+	// Restate-RPC delivery waits for the consumer handler to acknowledge the
+	// event. This keeps the outbox cursor and per-deployment ordering tied to
+	// completed handling rather than merely accepted invocation enqueue.
 	if sink.Type == SinkTypeRestateRPC && sink.Target != "" && sink.Handler != "" {
-		restate.ServiceSend(ctx, sink.Target, sink.Handler).Send(record)
+		if _, err := restate.Service[restate.Void](ctx, sink.Target, sink.Handler).Request(record); err != nil {
+			return err
+		}
 		now, nowErr := currentTime(ctx)
 		if nowErr == nil {
 			_ = recordSinkDeliveryState(ctx, SinkDeliveryUpdate{
 				Name:       sink.Name,
+				Generation: sink.Generation,
 				Succeeded:  true,
 				OccurredAt: now.UTC().Format(time.RFC3339),
 			})
@@ -373,6 +592,7 @@ func deliverToSink(ctx restate.Context, sink NotificationSink, record SequencedC
 		if nowErr == nil {
 			_ = recordSinkDeliveryState(ctx, SinkDeliveryUpdate{
 				Name:       sink.Name,
+				Generation: sink.Generation,
 				Succeeded:  true,
 				OccurredAt: now.UTC().Format(time.RFC3339),
 			})
@@ -382,6 +602,7 @@ func deliverToSink(ctx restate.Context, sink NotificationSink, record SequencedC
 	if nowErr == nil {
 		_ = recordSinkDeliveryState(ctx, SinkDeliveryUpdate{
 			Name:       sink.Name,
+			Generation: sink.Generation,
 			Succeeded:  false,
 			OccurredAt: now.UTC().Format(time.RFC3339),
 			Error:      err.Error(),
@@ -406,8 +627,8 @@ func deliverWithRetry(ctx restate.Context, sink NotificationSink, record Sequenc
 	policy := normalizeRetryPolicy(sink.Retry)
 	var lastErr error
 	for attempt := 1; attempt <= policy.MaxAttempts; attempt++ {
-		result, err := restate.Run(ctx, func(restate.RunContext) (sinkDeliveryAttempt, error) {
-			if deliveryErr := deliverToSinkOnce(sink, headers, record); deliveryErr != nil {
+		result, err := restate.Run(ctx, func(runCtx restate.RunContext) (sinkDeliveryAttempt, error) {
+			if deliveryErr := deliverToSinkOnce(runCtx, sink, headers, record); deliveryErr != nil {
 				return sinkDeliveryAttempt{Error: deliveryErr.Error()}, nil
 			}
 			return sinkDeliveryAttempt{}, nil
@@ -432,6 +653,7 @@ func deliverWithRetry(ctx restate.Context, sink NotificationSink, record Sequenc
 // preserveSinkRuntime copies runtime health fields from an existing sink entry
 // to a newly validated one, so that config updates don't reset delivery stats.
 func preserveSinkRuntime(target *NotificationSink, existing NotificationSink) {
+	target.Generation = existing.Generation
 	target.LastError = existing.LastError
 	target.LastSuccessAt = existing.LastSuccessAt
 	target.LastFailureAt = existing.LastFailureAt
@@ -564,14 +786,9 @@ func resolveSinkHeaders(ctx restate.Context, sink NotificationSink, workspaceNam
 	return decoded.Headers, nil
 }
 
-// sinkHTTPClient bounds webhook deliveries so a hung sink endpoint cannot
-// stall the delivery workflow indefinitely (the circuit breaker only trips
-// on completed attempts).
-var sinkHTTPClient = &http.Client{Timeout: 30 * time.Second}
-
 // deliverToSinkOnce performs a single delivery attempt to a webhook sink:
 // an HTTP POST with the CloudEvent serialized as a JSON body.
-func deliverToSinkOnce(sink NotificationSink, headers map[string]string, record SequencedCloudEvent) error {
+func deliverToSinkOnce(ctx context.Context, sink NotificationSink, headers map[string]string, record SequencedCloudEvent) error {
 	payload, err := json.Marshal(record.Event)
 	if err != nil {
 		return fmt.Errorf("marshal event for sink %q: %w", sink.Name, err)
@@ -579,7 +796,11 @@ func deliverToSinkOnce(sink NotificationSink, headers map[string]string, record 
 
 	switch sink.Type {
 	case SinkTypeWebhook:
-		request, err := http.NewRequestWithContext(context.Background(), http.MethodPost, sink.URL, bytes.NewReader(payload))
+		client, err := newWebhookHTTPClient(sink.URL)
+		if err != nil {
+			return fmt.Errorf("deliver sink %q: %w", sink.Name, err)
+		}
+		request, err := http.NewRequestWithContext(ctx, http.MethodPost, sink.URL, bytes.NewReader(payload))
 		if err != nil {
 			return fmt.Errorf("deliver sink %q: build request: %w", sink.Name, err)
 		}
@@ -587,7 +808,7 @@ func deliverToSinkOnce(sink NotificationSink, headers map[string]string, record 
 		for key, value := range headers {
 			request.Header.Set(key, value)
 		}
-		resp, err := sinkHTTPClient.Do(request)
+		resp, err := client.Do(request)
 		if err != nil {
 			return fmt.Errorf("deliver sink %q: %w", sink.Name, err)
 		}

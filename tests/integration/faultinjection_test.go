@@ -150,6 +150,7 @@ func setupFaultStack(t *testing.T) (*ingress.Client, *fakeS3Driver) {
 		restate.Reflect(orchestrator.ResourceEventOwnerObj{}),
 		restate.Reflect(orchestrator.ResourceEventBridge{}),
 		restate.Reflect(orchestrator.SinkRouter{}),
+		restate.Reflect(orchestrator.SinkDeliveryOutbox{}),
 		restate.Reflect(orchestrator.NewNotificationSinkConfig(absSchemaDir)),
 		restate.Reflect(registry.PolicyRegistry{}),
 		restate.Reflect(fake),

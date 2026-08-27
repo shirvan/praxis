@@ -82,10 +82,18 @@ func (b EventBus) Emit(ctx restate.ObjectContext, event cloudevents.Event) error
 	if err != nil {
 		return err
 	}
-	// Fan out to sinks for external delivery. Fire-and-forget send; failures
-	// in downstream processing don't block the event producer.
+	// Route to durable per-sink outboxes. We wait only for the durable enqueue,
+	// not for external delivery, so endpoint failures never block producers.
+	// The global EventBus serialization makes these enqueues ordered.
 	if !isSystemEventType(record.Event.Type()) {
-		restate.ServiceSend(ctx, SinkRouterServiceName, "Deliver").Send(record)
+		if _, err := restate.Service[restate.Void](ctx, SinkRouterServiceName, "Deliver").Request(record); err != nil {
+			return err
+		}
+	} else if err := b.ScheduleRetentionSweep(ctx, RetentionSweepRequest{Workspace: SystemEventRetentionScope}); err != nil {
+		// System events can exist before any workspace is configured (for
+		// example, the first sink registration). Ensure their synthetic stream
+		// acquires the default retention loop at its first write.
+		return err
 	}
 	return nil
 }

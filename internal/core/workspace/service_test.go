@@ -157,11 +157,15 @@ func TestConfigure_Success_StoresConfigAndRegisters(t *testing.T) {
 	})
 	mockCtx.EXPECT().MockObjectClient(WorkspaceIndexServiceName, WorkspaceIndexGlobalKey, "Register").
 		MockSend("dev")
+	mockCtx.EXPECT().MockObjectClient(orchestrator.EventBusServiceName, orchestrator.EventBusGlobalKey, "ScheduleRetentionSweep").
+		MockSend(orchestrator.RetentionSweepRequest{Workspace: "dev"})
+	mockCtx.EXPECT().MockObjectClient(orchestrator.EventBusServiceName, orchestrator.EventBusGlobalKey, "ScheduleRetentionSweep").
+		MockSend(orchestrator.RetentionSweepRequest{Workspace: orchestrator.SystemEventRetentionScope})
 
 	err := svc.Configure(restate.WithMockContext(mockCtx), cfg)
 	require.NoError(t, err)
 	assert.Equal(t, cfg, captured, "stored config must match the request")
-	// No retention configured: no sweep scheduling (enforced by mock expectations).
+	// No explicit retention is configured; the default policy still schedules.
 }
 
 func TestConfigure_Update_PreservesExistingEventsAndSchedulesSweep(t *testing.T) {
@@ -186,6 +190,8 @@ func TestConfigure_Update_PreservesExistingEventsAndSchedulesSweep(t *testing.T)
 		MockSend("dev")
 	mockCtx.EXPECT().MockObjectClient(orchestrator.EventBusServiceName, orchestrator.EventBusGlobalKey, "ScheduleRetentionSweep").
 		MockSend(orchestrator.RetentionSweepRequest{Workspace: "dev"})
+	mockCtx.EXPECT().MockObjectClient(orchestrator.EventBusServiceName, orchestrator.EventBusGlobalKey, "ScheduleRetentionSweep").
+		MockSend(orchestrator.RetentionSweepRequest{Workspace: orchestrator.SystemEventRetentionScope})
 
 	err := svc.Configure(restate.WithMockContext(mockCtx), update)
 	require.NoError(t, err)
