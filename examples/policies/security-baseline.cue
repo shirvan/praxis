@@ -1,36 +1,30 @@
-// security-baseline.cue — Global security baseline policy.
+// security-baseline.cue — Encryption baseline for persistent data.
 //
-// Enforces organization-wide security requirements across all templates:
+// Enforces organization-wide encryption requirements across all templates:
 //   - S3 buckets must have encryption enabled
 //   - EC2 root volumes must be encrypted
-//   - All resources must carry "environment" and "app" tags
+//   - Standalone EBS volumes must be encrypted
+//   - RDS instances and Aurora clusters must use storage encryption
 //
-// This policy uses CUE's pattern constraint syntax (resources: [_]: ...)
-// to apply rules to every resource in a template, regardless of name.
-//
-// Usage:
-//   praxis policy add --name security-baseline --scope global \
-//     --source examples/policies/security-baseline.cue \
-//     --description "Organization-wide security baseline"
+// Suggested scope: global. See examples/policies/README.md for registration.
 
-// Require tags on every resource.
-resources: [_]: spec: tags: {
-	environment: string
-	app:         string
-}
-
-// S3 buckets must have encryption enabled.
 resources: [_]: {
 	kind: string
 	if kind == "S3Bucket" {
 		spec: encryption: enabled: true
 	}
-}
-
-// EC2 instances must have encrypted root volumes.
-resources: [_]: {
-	kind: string
 	if kind == "EC2Instance" {
-		spec: rootVolume: encrypted: true
+		// Optional preserves the provider default when rootVolume is omitted,
+		// while rejecting an explicitly unencrypted root volume.
+		spec: rootVolume?: encrypted: true
+	}
+	if kind == "EBSVolume" {
+		spec: encrypted: true
+	}
+	if kind == "RDSInstance" {
+		spec: storageEncrypted: true
+	}
+	if kind == "AuroraCluster" {
+		spec: storageEncrypted: true
 	}
 }

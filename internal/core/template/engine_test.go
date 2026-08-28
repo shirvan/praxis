@@ -728,33 +728,6 @@ resources: {
 	assert.Equal(t, "security-baseline", tErrs[0].PolicyName)
 }
 
-func TestEngine_ExamplePolicy_SecurityBaseline_ViolatesMissingTags(t *testing.T) {
-	eng := NewEngine("")
-	policy, err := os.ReadFile(filepath.Join("..", "..", "..", "examples", "policies", "security-baseline.cue"))
-	require.NoError(t, err)
-
-	_, err = eng.EvaluateBytesWithPolicies([]byte(`
-resources: {
-	bucket: {
-		kind: "S3Bucket"
-		metadata: { name: "assets-prod" }
-		spec: {
-			region:     "us-east-1"
-			encryption: enabled: true
-			tags: { purpose: "assets" }
-		}
-	}
-}`), []PolicySource{{
-		Name:   "security-baseline",
-		Source: policy,
-	}}, nil)
-	require.Error(t, err)
-
-	var tErrs TemplateErrors
-	require.ErrorAs(t, err, &tErrs)
-	assert.Equal(t, ErrPolicyViolation, tErrs[0].Kind)
-}
-
 func TestEngine_ExamplePolicy_CostControls_Violation(t *testing.T) {
 	eng := NewEngine("")
 	policy, err := os.ReadFile(filepath.Join("..", "..", "..", "examples", "policies", "cost-controls.cue"))
@@ -820,7 +793,7 @@ resources: {
 }`), []PolicySource{{
 		Name:   "prod-guardrails",
 		Source: policy,
-	}}, nil)
+	}}, map[string]any{"environment": "prod"})
 	require.NoError(t, err)
 	assert.Len(t, result.Resources, 2)
 }
@@ -877,7 +850,7 @@ resources: {
 }`), []PolicySource{{
 		Name:   "prod-guardrails",
 		Source: policy,
-	}}, nil)
+	}}, map[string]any{"environment": "prod"})
 	require.Error(t, err)
 
 	var tErrs TemplateErrors
@@ -1271,7 +1244,7 @@ func exampleCases() []exampleCase {
 // TestEngine_ExampleCases_CoverAllExamples fails when a template under
 // examples/ has no exampleCases entry, so new or renamed examples cannot
 // silently escape schema validation (examples/policies are CUE policy files,
-// not resource templates, and are validated by the policy engine instead).
+// not resource templates, and have exhaustive coverage in policy_examples_test.go).
 func TestEngine_ExampleCases_CoverAllExamples(t *testing.T) {
 	root, err := filepath.Abs(filepath.Join("..", "..", ".."))
 	require.NoError(t, err)

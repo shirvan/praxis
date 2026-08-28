@@ -12,7 +12,7 @@ examples/
 ├── s3/           S3 buckets
 ├── stacks/       Multi-resource compositions (cross-domain)
 ├── lifecycle/    Lifecycle rules (preventDestroy, ignoreChanges)
-├── policies/     Policy-as-code constraints (security, cost, network)
+├── policies/     Policy-as-code constraints and scenario guide
 └── ops/          Platform deployment (Kubernetes manifests, autoscaling)
 ```
 
@@ -103,21 +103,25 @@ Policies are CUE constraint files that enforce organizational rules across templ
 
 | Policy | Description | Enforces |
 |--------|-------------|----------|
-| `security-baseline` | Organization-wide security defaults | Encryption on S3 + EC2 root volumes, required `environment`/`app` tags |
-| `prod-guardrails` | Production environment guardrails | Monitoring on EC2, private + versioned S3, DNS on VPCs, `preventDestroy` on prod resources |
-| `cost-controls` | Cost control limits | Approved EC2 instance types, root volume ≤500 GiB, no provisioned IOPS |
-| `network-hardening` | Network security hardening | Private-only S3 buckets, DNS support on all VPCs |
+| `security-baseline` | Encryption baseline | Encryption on S3, EC2/EBS volumes, RDS, and Aurora |
+| `network-hardening` | Network security hardening | Private S3, VPC DNS, and no public SSH ingress |
+| `cost-controls` | Compute and storage limits | Approved EC2 types and bounded gp2/gp3 volumes |
+| `approved-regions` | Data-residency boundary | Region allowlist without rejecting global AWS kinds |
+| `naming-convention` | Resource naming standard | Environment suffix on every metadata name |
+| `required-tags` | Ownership and allocation | Required tags for templates containing taggable resource kinds |
+| `prod-guardrails` | Environment-aware protection | Production settings and `preventDestroy` from an explicit template variable |
+| `template-capacity` | Template input limits | Instance-count and instance-type variable constraints |
 
 #### Policy patterns
 
 Policies use CUE's pattern constraint syntax to target resources:
 
 ```cue
-// Apply to ALL resources — universal constraint
-resources: [_]: spec: tags: { environment: string }
+// Apply to every resource using a field shared by all resource kinds
+resources: [_]: metadata: name: =~"^[a-z][a-z0-9-]+-(dev|staging|prod)$"
 
-// Apply to resources matching a name pattern
-resources: [=~"-prod"]: spec: monitoring: true
+// Constrain an optional field only where the resource schema exposes it
+resources: [_]: spec: region?: =~"^(us-east-1|us-west-2)$"
 
 // Apply conditionally by resource kind
 resources: [_]: {
@@ -128,21 +132,9 @@ resources: [_]: {
 }
 ```
 
-#### Usage
-
-```bash
-# Add a global policy (applies to all templates)
-praxis policy add --name security-baseline --scope global \
-  --source examples/policies/security-baseline.cue
-
-# Add a template-scoped policy (applies only to one template)
-praxis policy add --name prod-guardrails --scope template --template my-app \
-  --source examples/policies/prod-guardrails.cue
-
-# Validate a template against all active policies
-praxis template validate examples/ec2/ec2-instance.cue \
-  -f examples/ec2/ec2-instance.vars.json
-```
+See [`examples/policies/README.md`](policies/README.md) for the scope model,
+registration through the current HTTP API, operator seeding, and the automated
+pass/fail scenario suite for every policy example.
 
 ## Variables
 

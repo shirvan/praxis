@@ -2,34 +2,27 @@
 //
 // Prevents expensive resource configurations:
 //   - EC2 instances restricted to approved types
-//   - EBS volumes capped at 500 GiB
-//   - EBS volume types restricted (no io1/io2 provisioned IOPS)
+//   - EC2 root volumes and standalone EBS volumes capped at 500 GiB
+//   - Root and standalone volumes restricted to gp2/gp3
 //
-// Usage:
-//   praxis policy add --name cost-controls --scope global \
-//     --source examples/policies/cost-controls.cue \
-//     --description "Cost control guardrails"
+// Suggested scope: global when these limits are universal; otherwise attach
+// it to selected registered templates. See examples/policies/README.md.
 
-// Restrict EC2 instance types to approved sizes.
 resources: [_]: {
 	kind: string
 	if kind == "EC2Instance" {
-		spec: instanceType: "t3.micro" | "t3.small" | "t3.medium" | "t3.large" | "t3.xlarge"
+		spec: {
+			instanceType: "t3.micro" | "t3.small" | "t3.medium" | "t3.large" | "t3.xlarge"
+			rootVolume?: {
+				sizeGiB:    <=500
+				volumeType: "gp2" | "gp3"
+			}
+		}
 	}
-}
-
-// Cap root volume size to prevent runaway storage costs.
-resources: [_]: {
-	kind: string
-	if kind == "EC2Instance" {
-		spec: rootVolume: sizeGiB: <=500
-	}
-}
-
-// Restrict EBS volume types — no provisioned IOPS.
-resources: [_]: {
-	kind: string
-	if kind == "EC2Instance" {
-		spec: rootVolume: volumeType: "gp2" | "gp3"
+	if kind == "EBSVolume" {
+		spec: {
+			sizeGiB:    <=500
+			volumeType: "gp2" | "gp3"
+		}
 	}
 }
