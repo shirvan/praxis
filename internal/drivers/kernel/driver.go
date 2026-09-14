@@ -182,6 +182,11 @@ func (d *Driver[S, O, Obs]) Provision(ctx restate.ObjectContext, request types.P
 				var committed O
 				committed, err = changeOperations.ConvergeProvisionChange(ctx, previousDesired, correctionDesired, observation.Value, seed)
 				if err == nil {
+					// Provision change hooks can apply write-only fields that Observe
+					// cannot project. Persist the accepted effective ignored values so
+					// a later Provision that removes ignoreChanges compares against the
+					// value actually accepted by the provider.
+					state.Desired = correctionDesired
 					seed = committed
 					observation, err = d.descriptor.Operations.Observe(ctx, desired, seed)
 				} else {
@@ -664,6 +669,9 @@ func (d *Driver[S, O, Obs]) GetOutputs(ctx restate.ObjectSharedContext) (O, erro
 	return state.Outputs, err
 }
 
+// GetInputs exposes the provider-accepted input contract. An ignored
+// write-only path remains at its last accepted value until an explicit
+// Provision without that ignore path applies the deferred value.
 func (d *Driver[S, O, Obs]) GetInputs(ctx restate.ObjectSharedContext) (S, error) {
 	state, err := loadState[S, O, Obs](ctx)
 	return state.Desired, err

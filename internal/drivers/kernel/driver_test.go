@@ -456,11 +456,11 @@ func TestProvisionChangePreservesIgnoredWriteOnlyFieldsWhileCorrectingVisibleFie
 	client := setupKernelDriver(t, ops)
 	key := "write-only-ignore"
 	old := testSpec{Name: "resource", Value: "old-visible", Secret: "old-secret"}
-	_, err := provisionWithLifecycle(t, client, key, old, types.LifecyclePolicy{IgnoreChanges: []string{"secret"}})
+	_, err := provisionWithLifecycle(t, client, key, old, types.LifecyclePolicy{Reconcile: types.ReconcileModeAuto, IgnoreChanges: []string{"secret"}})
 	require.NoError(t, err)
 
 	incoming := testSpec{Name: "resource", Value: "new-visible", Secret: "new-secret"}
-	_, err = provisionWithLifecycle(t, client, key, incoming, types.LifecyclePolicy{IgnoreChanges: []string{"secret"}})
+	_, err = provisionWithLifecycle(t, client, key, incoming, types.LifecyclePolicy{Reconcile: types.ReconcileModeAuto, IgnoreChanges: []string{"secret"}})
 	require.NoError(t, err)
 	_, previous, next := ops.provisionChangeSnapshot()
 	assert.Equal(t, old.Secret, previous.Secret)
@@ -469,7 +469,12 @@ func TestProvisionChangePreservesIgnoredWriteOnlyFieldsWhileCorrectingVisibleFie
 	assert.Equal(t, 1, ops.snapshot().Updates, "visible fields continue through ordinary correction")
 	stored, getErr := ingress.Object[restate.Void, testSpec](client, "KernelTestResource", key, "GetInputs").Request(t.Context(), restate.Void{})
 	require.NoError(t, getErr)
-	assert.Equal(t, incoming.Secret, stored.Secret, "the stored desired contract remains the incoming request")
+	assert.Equal(t, old.Secret, stored.Secret, "GetInputs records the accepted write-only value while it is ignored")
+	_, err = provision(t, client, key, incoming)
+	require.NoError(t, err)
+	_, previous, next = ops.provisionChangeSnapshot()
+	assert.Equal(t, old.Secret, previous.Secret)
+	assert.Equal(t, incoming.Secret, next.Secret, "removing ignoreChanges applies the previously deferred write-only value")
 }
 
 func TestProvisionChangeRejectionRetainsLastAcceptedDesired(t *testing.T) {
