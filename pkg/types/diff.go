@@ -18,7 +18,7 @@ func MaskSensitiveFieldDiffs(diffs []FieldDiff, sensitive []string) []FieldDiff 
 		return diffs
 	}
 	for i := range diffs {
-		if !PathIsSensitive(diffs[i].Path, sensitive) {
+		if !PathIsSensitive(diffs[i].Path, sensitive) && !sensitivePathIsDescendant(diffs[i].Path, sensitive) {
 			continue
 		}
 		if diffs[i].OldValue != nil {
@@ -29,6 +29,18 @@ func MaskSensitiveFieldDiffs(diffs []FieldDiff, sensitive []string) []FieldDiff 
 		}
 	}
 	return diffs
+}
+
+// sensitivePathIsDescendant reports whether a structured diff at path contains
+// one of the sensitive paths below it (for example, a map diff at spec.env
+// containing a secret at spec.env.PASSWORD).
+func sensitivePathIsDescendant(path string, sensitive []string) bool {
+	for _, s := range sensitive {
+		if strings.HasPrefix(s, path+".") {
+			return true
+		}
+	}
+	return false
 }
 
 // PathIsSensitive reports whether a field path exactly matches or is nested

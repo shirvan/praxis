@@ -1,13 +1,52 @@
 package command
 
 import (
+	"encoding/json"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 
 	"github.com/shirvan/praxis/internal/core/orchestrator"
+	"github.com/shirvan/praxis/internal/core/resolver"
 	"github.com/shirvan/praxis/pkg/types"
 )
+
+func TestAppendLifecycleDiffs_MarksPolicyChangeAsUpdate(t *testing.T) {
+	prior := &orchestrator.ResourceState{
+		Name:      "bucket",
+		Lifecycle: &types.LifecyclePolicy{Reconcile: types.ReconcileModeAuto},
+	}
+	desired := &types.LifecyclePolicy{Reconcile: types.ReconcileModeAuto, PreventDestroy: true}
+
+	fields := appendLifecycleDiffs(nil, desired, prior)
+	if len(fields) != 1 {
+		t.Fatalf("expected one lifecycle diff, got %#v", fields)
+	}
+	assert.Equal(t, "lifecycle.preventDestroy", fields[0].Path)
+	assert.Nil(t, fields[0].OldValue)
+	assert.Equal(t, true, fields[0].NewValue)
+}
+
+func TestMaskSensitivePlanFields_MasksStructuredAncestor(t *testing.T) {
+	sensitive := resolver.NewSensitiveParams()
+	sensitive.Add("function", "spec.environment.PASSWORD")
+	fields := []types.FieldDiff{{
+		Path:     "spec.environment",
+		OldValue: map[string]any{"PASSWORD": "old-secret", "MODE": "prod"},
+		NewValue: map[string]any{"PASSWORD": "new-secret", "MODE": "prod"},
+	}}
+
+	masked := maskSensitivePlanFields("function", fields, sensitive)
+	assert.Equal(t, types.SensitiveFieldPlaceholder, masked[0].OldValue)
+	assert.Equal(t, types.SensitiveFieldPlaceholder, masked[0].NewValue)
+}
+
+func TestNormalizedLifecycleJSON_IsStableJSONObject(t *testing.T) {
+	value := normalizedLifecycleJSON(nil)
+	raw, err := json.Marshal(value)
+	assert.NoError(t, err)
+	assert.JSONEq(t, `{"reconcile":"auto"}`, string(raw))
+}
 
 func TestAnnotateExpressionFields_ReplacesMatchingPaths(t *testing.T) {
 	fields := []types.FieldDiff{

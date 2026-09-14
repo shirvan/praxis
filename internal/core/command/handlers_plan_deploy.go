@@ -81,7 +81,7 @@ func (s *PraxisCommandService) PlanDeploy(ctx restate.Context, req PlanDeployReq
 	if len(req.Targets) == 0 {
 		removed = missingDeletionsForPlan(priorState, compiled.PlanResources)
 	}
-	plan, err := s.computeResourceDiffs(ctx, compiled.PlanResources, account, priorOutputs, removed)
+	plan, err := s.computeResourceDiffs(ctx, compiled.PlanResources, account, priorOutputs, priorState, compiled.Sensitive, removed)
 	if err != nil {
 		return PlanDeployResponse{}, err
 	}

@@ -19,6 +19,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"reflect"
+	"sort"
 	"strings"
 
 	restate "github.com/restatedev/sdk-go"
@@ -26,6 +28,7 @@ import (
 	corediff "github.com/shirvan/praxis/internal/core/diff"
 	"github.com/shirvan/praxis/internal/core/orchestrator"
 	"github.com/shirvan/praxis/internal/core/provider"
+	"github.com/shirvan/praxis/internal/core/resolver"
 	"github.com/shirvan/praxis/pkg/types"
 )
 
@@ -39,6 +42,8 @@ func (s *PraxisCommandService) computeResourceDiffs(
 	resources []orchestrator.PlanResource,
 	account string,
 	priorOutputs map[string]map[string]any,
+	priorState *orchestrator.DeploymentState,
+	sensitive *resolver.SensitiveParams,
 	removed []orchestrator.ResourceState,
 ) (*types.PlanResult, error) {
 	plan := corediff.NewPlanResult()
@@ -67,6 +72,11 @@ func (s *PraxisCommandService) computeResourceDiffs(
 			displayKey := resource.Key
 			if resolvedKey != "" {
 				displayKey = resolvedKey
+			}
+			fields = appendLifecycleDiffs(fields, resource.Lifecycle, priorResourceState(priorState, resource.Name))
+			fields = maskSensitivePlanFields(resource.Name, fields, sensitive)
+			if op == types.OpNoOp && len(fields) > 0 {
+				op = types.OpUpdate
 			}
 			corediff.Add(plan, resource.Kind, displayKey, op, fields)
 
@@ -99,6 +109,11 @@ func (s *PraxisCommandService) computeResourceDiffs(
 				op = types.OpNoOp
 			}
 		}
+		fields = appendLifecycleDiffs(fields, resource.Lifecycle, priorResourceState(priorState, resource.Name))
+		fields = maskSensitivePlanFields(resource.Name, fields, sensitive)
+		if op == types.OpNoOp && len(fields) > 0 {
+			op = types.OpUpdate
+		}
 
 		corediff.Add(plan, resource.Kind, resource.Key, op, fields)
 
@@ -113,6 +128,80 @@ func (s *PraxisCommandService) computeResourceDiffs(
 	}
 
 	return plan, nil
+}
+
+func priorResourceState(state *orchestrator.DeploymentState, name string) *orchestrator.ResourceState {
+	if state == nil || state.Resources == nil {
+		return nil
+	}
+	return state.Resources[name]
+}
+
+// appendLifecycleDiffs compares the normalized lifecycle contract stored on
+// the previous deployment resource with the desired contract. Lifecycle is
+// part of the deployment plan even though it is not passed to providers.
+func appendLifecycleDiffs(fields []types.FieldDiff, desired *types.LifecyclePolicy, prior *orchestrator.ResourceState) []types.FieldDiff {
+	if prior == nil {
+		return fields
+	}
+	oldValue, _ := normalizedLifecycleJSON(prior.Lifecycle).(map[string]any)
+	newValue, _ := normalizedLifecycleJSON(desired).(map[string]any)
+	keys := make(map[string]struct{}, len(oldValue)+len(newValue))
+	for key := range oldValue {
+		keys[key] = struct{}{}
+	}
+	for key := range newValue {
+		keys[key] = struct{}{}
+	}
+	ordered := make([]string, 0, len(keys))
+	for key := range keys {
+		ordered = append(ordered, key)
+	}
+	sort.Strings(ordered)
+	for _, key := range ordered {
+		oldField, oldPresent := oldValue[key]
+		newField, newPresent := newValue[key]
+		if !oldPresent {
+			oldField = nil
+		}
+		if !newPresent {
+			newField = nil
+		}
+		if !reflect.DeepEqual(oldField, newField) {
+			fields = append(fields, types.FieldDiff{Path: "lifecycle." + key, OldValue: oldField, NewValue: newField})
+		}
+	}
+	return fields
+}
+
+func normalizedLifecycleJSON(policy *types.LifecyclePolicy) any {
+	normalized := types.NormalizeLifecyclePolicy(policy)
+	raw, err := json.Marshal(normalized)
+	if err != nil {
+		return nil
+	}
+	var value any
+	if err := json.Unmarshal(raw, &value); err != nil {
+		return nil
+	}
+	return value
+}
+
+// maskSensitivePlanFields masks both exact sensitive paths and ancestor diffs.
+// Providers may summarize an entire map/list at its parent path, so masking
+// only descendants would still leak a secret through that structured value.
+func maskSensitivePlanFields(resourceName string, fields []types.FieldDiff, sensitive *resolver.SensitiveParams) []types.FieldDiff {
+	if sensitive == nil || len(sensitive.Paths) == 0 || len(fields) == 0 {
+		return fields
+	}
+	paths := make([]string, 0)
+	prefix := resourceName + "."
+	for fullPath := range sensitive.Paths {
+		if strings.HasPrefix(fullPath, prefix) {
+			paths = append(paths, strings.TrimPrefix(fullPath, prefix))
+		}
+	}
+	return types.MaskSensitiveFieldDiffs(fields, paths)
 }
 
 // referencedResourceNames returns the set of template resource names that are
