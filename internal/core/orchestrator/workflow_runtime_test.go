@@ -3,6 +3,7 @@ package orchestrator
 import (
 	"encoding/json"
 	"fmt"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -21,8 +22,9 @@ import (
 )
 
 type workflowDriftSpec struct {
-	Name  string `json:"name"`
-	Value int    `json:"value"`
+	Name       string `json:"name"`
+	Value      int    `json:"value"`
+	Dependency int    `json:"dependency,omitempty"`
 }
 
 type workflowDriftOutput struct {
@@ -31,10 +33,17 @@ type workflowDriftOutput struct {
 }
 
 type workflowDriftOps struct {
-	values      sync.Map
-	converges   atomic.Int32
-	deletes     atomic.Int32
-	ordinary409 atomic.Bool
+	values       sync.Map
+	converges    atomic.Int32
+	deletes      atomic.Int32
+	ordinary409  atomic.Bool
+	ready        atomic.Bool
+	delays       sync.Map
+	deleteDelays sync.Map
+	aCreated     chan struct{}
+	yCreated     chan struct{}
+	aCreateOnce  sync.Once
+	yCreateOnce  sync.Once
 }
 
 func (o *workflowDriftOps) Observe(ctx restate.ObjectContext, desired workflowDriftSpec, _ workflowDriftOutput) (kernel.Observation[workflowDriftSpec], error) {
@@ -48,8 +57,19 @@ func (o *workflowDriftOps) Observe(ctx restate.ObjectContext, desired workflowDr
 }
 
 func (o *workflowDriftOps) Create(ctx restate.ObjectContext, desired workflowDriftSpec) (kernel.CreateResult[workflowDriftOutput], error) {
+	if value, ok := o.delays.Load(desired.Name); ok {
+		if err := restate.Sleep(ctx, value.(time.Duration)); err != nil {
+			return kernel.CreateResult[workflowDriftOutput]{}, err
+		}
+	}
 	return restate.Run(ctx, func(restate.RunContext) (kernel.CreateResult[workflowDriftOutput], error) {
 		o.values.Store(desired.Name, desired.Value)
+		if desired.Name == "a" && o.aCreated != nil {
+			o.aCreateOnce.Do(func() { close(o.aCreated) })
+		}
+		if desired.Name == "y" && o.yCreated != nil {
+			o.yCreateOnce.Do(func() { close(o.yCreated) })
+		}
 		return kernel.CreateResult[workflowDriftOutput]{SeedOutputs: workflowDriftOutput{Name: desired.Name, Value: desired.Value}, Created: true}, nil
 	})
 }
@@ -66,6 +86,11 @@ func (o *workflowDriftOps) Converge(ctx restate.ObjectContext, desired, _ workfl
 }
 
 func (o *workflowDriftOps) Delete(ctx restate.ObjectContext, desired workflowDriftSpec, _ workflowDriftOutput) error {
+	if value, ok := o.deleteDelays.Load(desired.Name); ok {
+		if err := restate.Sleep(ctx, value.(time.Duration)); err != nil {
+			return err
+		}
+	}
 	_, err := restate.Run(ctx, func(restate.RunContext) (restate.Void, error) {
 		o.deletes.Add(1)
 		o.values.Delete(desired.Name)
@@ -81,7 +106,7 @@ func (o *workflowDriftOps) Import(ctx restate.ObjectContext, ref types.ImportRef
 func workflowDriftDriver(ops *workflowDriftOps) *kernel.Driver[workflowDriftSpec, workflowDriftOutput, workflowDriftSpec] {
 	return kernel.MustNew(kernel.Descriptor[workflowDriftSpec, workflowDriftOutput, workflowDriftSpec]{
 		ServiceName:  "WorkflowDriftDriver",
-		Capabilities: kernel.Capabilities{Declared: true, Delete: true},
+		Capabilities: kernel.Capabilities{Declared: true, Delete: true, Readiness: true},
 		Operations:   ops,
 		Prepare:      func(_ restate.ObjectContext, spec workflowDriftSpec) (workflowDriftSpec, error) { return spec, nil },
 		Validate: func(spec workflowDriftSpec) error {
@@ -100,6 +125,12 @@ func workflowDriftDriver(ops *workflowDriftOps) *kernel.Driver[workflowDriftSpec
 				return nil
 			}
 			return []types.FieldDiff{{Path: "value", OldValue: observed.Value, NewValue: desired.Value}}
+		},
+		CheckReadiness: func(observed workflowDriftSpec) kernel.ReadinessResult {
+			if observed.Name == "a" && !ops.ready.Load() {
+				return kernel.ReadinessResult{Phase: kernel.ReadinessPending, Message: "a is still starting"}
+			}
+			return kernel.ReadinessResult{Phase: kernel.ReadinessReady}
 		},
 	})
 }
@@ -127,19 +158,85 @@ func workflowDriftAdapter() *provider.GenericAdapter[workflowDriftSpec, workflow
 	}, nil)
 }
 
+type workflowReadinessBlocker struct {
+	started chan struct{}
+	once    sync.Once
+}
+
+func (*workflowReadinessBlocker) ServiceName() string { return "WorkflowReadinessBlocker" }
+
+func (b *workflowReadinessBlocker) CheckStatus(ctx restate.Context, key string) (provider.WaitReadyResult, error) {
+	if strings.HasSuffix(key, "~a") {
+		b.once.Do(func() { close(b.started) })
+		if err := restate.Sleep(ctx, 250*time.Millisecond); err != nil {
+			return provider.WaitReadyResult{}, err
+		}
+	}
+	return provider.WaitReadyResult{Ready: true, Outputs: map[string]any{"value": 1}}, nil
+}
+
+type workflowBlockingReadinessAdapter struct {
+	*provider.GenericAdapter[workflowDriftSpec, workflowDriftOutput, workflowDriftSpec]
+}
+
+type workflowBlockingReadinessProbe struct {
+	future restate.ResponseFuture[provider.WaitReadyResult]
+}
+
+func (p *workflowBlockingReadinessProbe) Future() restate.Future { return p.future }
+
+func (p *workflowBlockingReadinessProbe) Result() (provider.WaitReadyResult, bool, error) {
+	result, err := p.future.Response()
+	return result, true, err
+}
+
+func (a *workflowBlockingReadinessAdapter) BeginReadiness(ctx restate.Context, key string) provider.ReadinessProbe {
+	future := restate.WithRequestType[string, provider.WaitReadyResult](
+		restate.Service[provider.WaitReadyResult](ctx, "WorkflowReadinessBlocker", "CheckStatus"),
+	).RequestFuture(key)
+	return &workflowBlockingReadinessProbe{future: future}
+}
+
 type workflowDriftEventBus struct{}
 
 func (workflowDriftEventBus) ServiceName() string                                 { return EventBusServiceName }
 func (workflowDriftEventBus) Emit(restate.ObjectContext, cloudevents.Event) error { return nil }
 
 func workflowDriftResource(name string) PlanResource {
+	return workflowDriftResourceWithLifecycle(name, nil, nil)
+}
+
+func workflowDriftResourceWithLifecycle(name string, lifecycle *types.LifecyclePolicy, dependencies []string) PlanResource {
+	if lifecycle != nil {
+		normalized := types.NormalizeLifecyclePolicy(lifecycle)
+		lifecycle = &normalized
+	}
 	key, err := provider.ScopeKey("123456789012", name)
 	if err != nil {
 		panic(err)
 	}
+	value := map[string]any{"value": 1}
+	expressions := map[string]string(nil)
+	if len(dependencies) > 0 {
+		value["dependency"] = fmt.Sprintf("${resources.%s.outputs.value}", dependencies[0])
+		expressions = map[string]string{"spec.dependency": fmt.Sprintf("resources.%s.outputs.value", dependencies[0])}
+	}
+	doc := map[string]any{
+		"apiVersion": "praxis.io/alpha",
+		"kind":       "WorkflowDriftDriver",
+		"metadata":   map[string]any{"name": name},
+		"spec":       value,
+	}
+	if lifecycle != nil {
+		doc["lifecycle"] = lifecycle
+	}
+	raw, err := json.Marshal(doc)
+	if err != nil {
+		panic(err)
+	}
 	return PlanResource{
-		Name: name, Kind: "WorkflowDriftDriver", DriverService: "WorkflowDriftDriver", Account: "test", AccountID: "123456789012", Key: key,
-		Spec: json.RawMessage(fmt.Sprintf(`{"apiVersion":"praxis.io/alpha","kind":"WorkflowDriftDriver","metadata":{"name":%q},"spec":{"value":1}}`, name)),
+		Name: name, Kind: "WorkflowDriftDriver", DriverService: "WorkflowDriftDriver", Account: "test", AccountID: "123456789012", Key: key, Lifecycle: lifecycle, Dependencies: dependencies, Expressions: expressions,
+		Spec: raw,
 	}
 }
 
@@ -182,4 +279,153 @@ func TestWorkflowRepairsLiveDriftDespiteReadyStoredInputs(t *testing.T) {
 	result = seedAndApply(t, "ordinary-conflict", "conflict", true)
 	assert.Equal(t, types.DeploymentFailed, result.Status)
 	assert.Zero(t, ops.deletes.Load(), "allowReplace must not delete for an ordinary 409")
+}
+
+func TestWorkflowSchedulesIndependentBranchWhileReadinessIsPending(t *testing.T) {
+	ops := &workflowDriftOps{aCreated: make(chan struct{}), yCreated: make(chan struct{})}
+	ops.delays.Store("a", 250*time.Millisecond)
+	registry, err := provider.NewRegistryWithAdapters(workflowDriftAdapter())
+	require.NoError(t, err)
+	env := restatetest.Start(t,
+		restate.Reflect(workflowDriftDriver(ops)), restate.Reflect(DeploymentStateObj{}), restate.Reflect(ResourceEventOwnerObj{}),
+		restate.Reflect(ResourceEventBridge{}), restate.Reflect(DeploymentIndex{}), restate.Reflect(ResourceIndex{}),
+		restate.Reflect(workflowDriftEventBus{}), restate.Reflect(NewDeploymentWorkflow(registry)),
+	)
+	client := env.Ingress()
+	// maxWait begins once a has entered the readiness phase, not when its
+	// long-running Provision was originally dispatched.
+	wait := &types.ResourceWaitPolicy{PollInterval: "10ms", MaxWait: "100ms"}
+	lifecycle := &types.LifecyclePolicy{Reconcile: types.ReconcileModeAuto, Wait: wait, Timeouts: &types.ResourceTimeouts{Create: "2s"}}
+	a := workflowDriftResourceWithLifecycle("a", lifecycle, nil)
+	z := workflowDriftResourceWithLifecycle("z", lifecycle, nil)
+	y := workflowDriftResourceWithLifecycle("y", lifecycle, []string{"z"})
+	plan := DeploymentPlan{Key: "readiness-scheduler", Account: "test", AccountID: "123456789012", Resources: []PlanResource{a, z, y}, CreatedAt: time.Now().UTC()}
+	_, err = ingress.Object[DeploymentPlan, int64](client, DeploymentStateServiceName, plan.Key, "InitDeployment").Request(t.Context(), plan)
+	require.NoError(t, err)
+
+	advanced := make(chan bool, 1)
+	released := make(chan error, 1)
+	go func() {
+		select {
+		case <-ops.aCreated:
+		case <-time.After(time.Second):
+			released <- fmt.Errorf("pending resource a was never provisioned")
+			return
+		}
+		select {
+		case <-ops.yCreated:
+			advanced <- true
+		case <-time.After(time.Second):
+			advanced <- false
+		}
+		ops.ready.Store(true)
+		_, err := ingress.Object[types.ReconcileRequest, types.ReconcileResult](client, "WorkflowDriftDriver", a.Key, "Reconcile").Request(t.Context(), types.ReconcileRequest{})
+		released <- err
+	}()
+
+	result, err := ingress.Workflow[DeploymentPlan, DeploymentResult](client, DeploymentWorkflowServiceName, "readiness-scheduler-apply", "Run").Request(t.Context(), plan)
+	require.NoError(t, err)
+	require.NoError(t, <-released)
+	assert.True(t, <-advanced, "z's dependent must be dispatched while a is pending readiness")
+	assert.Equal(t, types.DeploymentComplete, result.Status)
+}
+
+func TestWorkflowSchedulesAroundBlockedReadinessStatus(t *testing.T) {
+	ops := &workflowDriftOps{yCreated: make(chan struct{})}
+	blocker := &workflowReadinessBlocker{started: make(chan struct{})}
+	registry, err := provider.NewRegistryWithAdapters(&workflowBlockingReadinessAdapter{GenericAdapter: workflowDriftAdapter()})
+	require.NoError(t, err)
+	env := restatetest.Start(t,
+		restate.Reflect(workflowDriftDriver(ops)), restate.Reflect(blocker), restate.Reflect(DeploymentStateObj{}), restate.Reflect(ResourceEventOwnerObj{}),
+		restate.Reflect(ResourceEventBridge{}), restate.Reflect(DeploymentIndex{}), restate.Reflect(ResourceIndex{}),
+		restate.Reflect(workflowDriftEventBus{}), restate.Reflect(NewDeploymentWorkflow(registry)),
+	)
+	client := env.Ingress()
+	a := workflowDriftResource("a")
+	z := workflowDriftResource("z")
+	y := workflowDriftResourceWithLifecycle("y", nil, []string{"z"})
+	plan := DeploymentPlan{Key: "blocked-readiness", Account: "test", AccountID: "123456789012", Resources: []PlanResource{a, z, y}, CreatedAt: time.Now().UTC()}
+	_, err = ingress.Object[DeploymentPlan, int64](client, DeploymentStateServiceName, plan.Key, "InitDeployment").Request(t.Context(), plan)
+	require.NoError(t, err)
+
+	advanced := make(chan bool, 1)
+	go func() {
+		select {
+		case <-blocker.started:
+		case <-time.After(time.Second):
+			advanced <- false
+			return
+		}
+		select {
+		case <-ops.yCreated:
+			advanced <- true
+		case <-time.After(150 * time.Millisecond):
+			advanced <- false
+		}
+	}()
+
+	result, err := ingress.Workflow[DeploymentPlan, DeploymentResult](client, DeploymentWorkflowServiceName, "blocked-readiness-apply", "Run").Request(t.Context(), plan)
+	require.NoError(t, err)
+	assert.True(t, <-advanced, "a blocked readiness status read must not prevent z from releasing y")
+	assert.Equal(t, types.DeploymentComplete, result.Status)
+}
+
+func TestWorkflowProvisionDeadlineStartsAtDispatch(t *testing.T) {
+	ops := &workflowDriftOps{}
+	ops.delays.Store("a", 150*time.Millisecond)
+	ops.delays.Store("z", 100*time.Millisecond)
+	registry, err := provider.NewRegistryWithAdapters(workflowDriftAdapter())
+	require.NoError(t, err)
+	env := restatetest.Start(t,
+		restate.Reflect(workflowDriftDriver(ops)), restate.Reflect(DeploymentStateObj{}), restate.Reflect(ResourceEventOwnerObj{}),
+		restate.Reflect(ResourceEventBridge{}), restate.Reflect(DeploymentIndex{}), restate.Reflect(ResourceIndex{}),
+		restate.Reflect(workflowDriftEventBus{}), restate.Reflect(NewDeploymentWorkflow(registry)),
+	)
+	client := env.Ingress()
+	waitDisabled := false
+	a := workflowDriftResourceWithLifecycle("a", &types.LifecyclePolicy{Reconcile: types.ReconcileModeAuto, Wait: &types.ResourceWaitPolicy{Enabled: &waitDisabled}, Timeouts: &types.ResourceTimeouts{Create: "500ms"}}, nil)
+	z := workflowDriftResourceWithLifecycle("z", &types.LifecyclePolicy{Reconcile: types.ReconcileModeAuto, Wait: &types.ResourceWaitPolicy{Enabled: &waitDisabled}, Timeouts: &types.ResourceTimeouts{Create: "50ms"}}, nil)
+	plan := DeploymentPlan{Key: "dispatch-deadline", Account: "test", AccountID: "123456789012", Resources: []PlanResource{a, z}, CreatedAt: time.Now().UTC()}
+	_, err = ingress.Object[DeploymentPlan, int64](client, DeploymentStateServiceName, plan.Key, "InitDeployment").Request(t.Context(), plan)
+	require.NoError(t, err)
+
+	result, err := ingress.Workflow[DeploymentPlan, DeploymentResult](client, DeploymentWorkflowServiceName, "dispatch-deadline-apply", "Run").Request(t.Context(), plan)
+	require.NoError(t, err)
+	assert.Equal(t, types.DeploymentFailed, result.Status)
+	assert.Contains(t, result.Error, "resource provision timed out after 50ms")
+}
+
+func TestDeleteWorkflowDeadlineStartsAtDispatch(t *testing.T) {
+	ops := &workflowDriftOps{}
+	ops.deleteDelays.Store("a", 150*time.Millisecond)
+	ops.deleteDelays.Store("z", 100*time.Millisecond)
+	registry, err := provider.NewRegistryWithAdapters(workflowDriftAdapter())
+	require.NoError(t, err)
+	env := restatetest.Start(t,
+		restate.Reflect(workflowDriftDriver(ops)), restate.Reflect(DeploymentStateObj{}), restate.Reflect(ResourceEventOwnerObj{}),
+		restate.Reflect(ResourceEventBridge{}), restate.Reflect(DeploymentIndex{}), restate.Reflect(ResourceIndex{}),
+		restate.Reflect(workflowDriftEventBus{}), restate.Reflect(NewDeploymentDeleteWorkflow(registry)),
+	)
+	client := env.Ingress()
+	waitDisabled := false
+	a := workflowDriftResourceWithLifecycle("a", &types.LifecyclePolicy{Reconcile: types.ReconcileModeAuto, Wait: &types.ResourceWaitPolicy{Enabled: &waitDisabled}, Timeouts: &types.ResourceTimeouts{Delete: "500ms"}}, nil)
+	z := workflowDriftResourceWithLifecycle("z", &types.LifecyclePolicy{Reconcile: types.ReconcileModeAuto, Wait: &types.ResourceWaitPolicy{Enabled: &waitDisabled}, Timeouts: &types.ResourceTimeouts{Delete: "50ms"}}, nil)
+	plan := DeploymentPlan{Key: "delete-dispatch-deadline", Account: "test", AccountID: "123456789012", Resources: []PlanResource{a, z}, CreatedAt: time.Now().UTC()}
+	_, err = ingress.Object[DeploymentPlan, int64](client, DeploymentStateServiceName, plan.Key, "InitDeployment").Request(t.Context(), plan)
+	require.NoError(t, err)
+	for _, resource := range plan.Resources {
+		raw, marshalErr := json.Marshal(workflowDriftSpec{Name: resource.Name, Value: 1})
+		require.NoError(t, marshalErr)
+		_, err = ingress.Object[types.ProvisionRequest, workflowDriftOutput](client, "WorkflowDriftDriver", resource.Key, "Provision").Request(t.Context(), types.ProvisionRequest{Spec: raw, Lifecycle: types.LifecyclePolicy{Reconcile: types.ReconcileModeAuto}})
+		require.NoError(t, err)
+		_, err = ingress.Object[ResourceUpdate, restate.Void](client, DeploymentStateServiceName, plan.Key, "UpdateResource").Request(t.Context(), ResourceUpdate{Name: resource.Name, Status: types.DeploymentResourceReady})
+		require.NoError(t, err)
+	}
+	_, err = ingress.Object[FinalizeRequest, restate.Void](client, DeploymentStateServiceName, plan.Key, "Finalize").Request(t.Context(), FinalizeRequest{Status: types.DeploymentComplete, UpdatedAt: time.Now().UTC()})
+	require.NoError(t, err)
+
+	result, err := ingress.Workflow[DeleteRequest, DeploymentResult](client, DeploymentDeleteWorkflowServiceName, "delete-dispatch-deadline-run", "Run").Request(t.Context(), DeleteRequest{DeploymentKey: plan.Key, Generation: 1})
+	require.NoError(t, err)
+	assert.Equal(t, types.DeploymentFailed, result.Status)
+	assert.Contains(t, result.Error, "resource delete timed out after 50ms")
 }

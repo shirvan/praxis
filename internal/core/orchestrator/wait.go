@@ -2,10 +2,7 @@ package orchestrator
 
 import (
 	"fmt"
-	"maps"
 	"time"
-
-	restate "github.com/restatedev/sdk-go"
 
 	"github.com/shirvan/praxis/internal/core/provider"
 	"github.com/shirvan/praxis/pkg/types"
@@ -13,63 +10,26 @@ import (
 
 const defaultWaitPollInterval = 10 * time.Second
 
-func waitForResourceReady(
-	ctx restate.WorkflowContext,
-	waiter provider.ReadyWaiter,
-	key string,
-	outputs map[string]any,
-	maxWait time.Duration,
-	lifecycle *types.LifecyclePolicy,
-) (map[string]any, error) {
-	if waiter == nil || !waitEnabled(lifecycle) {
-		return outputs, nil
+// readinessConfig validates the polling contract before a driver operation is
+// dispatched. The total resource deadline starts at dispatch; maxWait remains
+// a readiness-phase cap and starts only after Provision has returned.
+func readinessConfig(adapter provider.Adapter, lifecycle *types.LifecyclePolicy, resourceTimeout time.Duration) (provider.ReadyWaiter, time.Duration, time.Duration, error) {
+	waiter, ok := adapter.(provider.ReadyWaiter)
+	if !ok || !waitEnabled(lifecycle) {
+		return nil, 0, 0, nil
 	}
-	if maxWait <= 0 {
-		return nil, fmt.Errorf("wait ready exceeded the resource timeout budget")
-	}
-	pollInterval, err := waitPollInterval(lifecycle)
+	interval, err := waitPollInterval(lifecycle)
 	if err != nil {
-		return nil, err
+		return nil, 0, 0, err
 	}
-	if override, err := waitMaxWait(lifecycle); err != nil {
-		return nil, err
-	} else if override > 0 && override < maxWait {
-		maxWait = override
-	}
-	startedAt, err := currentTime(ctx)
+	maxWait, err := waitMaxWait(lifecycle)
 	if err != nil {
-		return nil, err
+		return nil, 0, 0, err
 	}
-	lastMessage := ""
-	for {
-		result, err := waiter.WaitReady(ctx, key)
-		if err != nil {
-			return nil, err
-		}
-		lastMessage = result.Message
-		if result.Ready {
-			if len(result.Outputs) == 0 {
-				return outputs, nil
-			}
-			merged := make(map[string]any, len(outputs)+len(result.Outputs))
-			maps.Copy(merged, outputs)
-			maps.Copy(merged, result.Outputs)
-			return merged, nil
-		}
-		now, err := currentTime(ctx)
-		if err != nil {
-			return nil, err
-		}
-		if now.Sub(startedAt) >= maxWait {
-			if lastMessage == "" {
-				lastMessage = "resource did not report ready"
-			}
-			return nil, fmt.Errorf("wait ready timed out after %s: %s", maxWait, lastMessage)
-		}
-		if err := restate.Sleep(ctx, pollInterval); err != nil {
-			return nil, err
-		}
+	if resourceTimeout <= 0 {
+		return nil, 0, 0, fmt.Errorf("wait ready exceeded the resource timeout budget")
 	}
+	return waiter, interval, maxWait, nil
 }
 
 func waitEnabled(lifecycle *types.LifecyclePolicy) bool {

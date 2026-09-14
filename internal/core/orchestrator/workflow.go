@@ -254,6 +254,7 @@ func (w *DeploymentWorkflow) Run(ctx restate.WorkflowContext, plan DeploymentPla
 	// Each entry maps resource name → ProvisionInvocation, which wraps a
 	// Restate future for the async driver call.
 	inFlight := make(map[string]*inFlightProvision)
+	readiness := make(map[string]*pendingReadiness)
 	cancellationRequested := false
 
 	// ---------------------------------------------------------------
@@ -415,6 +416,13 @@ func (w *DeploymentWorkflow) Run(ctx restate.WorkflowContext, plan DeploymentPla
 					}
 					continue
 				}
+				_, pollInterval, readinessTimeout, err := readinessConfig(adapter, resource.Lifecycle, provisionTimeout)
+				if err != nil {
+					if err := w.recordApplyFailure(ctx, plan.Key, plan.Workspace, state.Generation, exec, schedule, name, resource.Kind, err.Error()); err != nil {
+						return DeploymentResult{}, err
+					}
+					continue
+				}
 
 				invocation, err := adapter.Provision(ctx, resource.Key, resourceAccount(resource, plan), decodedSpec, types.NormalizeLifecyclePolicy(resource.Lifecycle))
 				if err != nil {
@@ -428,10 +436,12 @@ func (w *DeploymentWorkflow) Run(ctx restate.WorkflowContext, plan DeploymentPla
 				conditions := dispatchedConditions(exec.conditionsFor(name), loopNow, "resource operation dispatched")
 				exec.setConditions(name, conditions)
 				inFlight[name] = &inFlightProvision{
-					invocation: invocation,
-					adapter:    adapter,
-					timeout:    provisionTimeout,
-					startedAt:  loopNow,
+					invocation:       invocation,
+					adapter:          adapter,
+					timeout:          provisionTimeout,
+					deadline:         restate.After(ctx, provisionTimeout),
+					readinessMaxWait: readinessTimeout,
+					pollInterval:     pollInterval,
 				}
 
 				dispatchStatus := types.DeploymentResourceProvisioning
@@ -453,7 +463,7 @@ func (w *DeploymentWorkflow) Run(ctx restate.WorkflowContext, plan DeploymentPla
 			}
 		}
 
-		if len(inFlight) == 0 {
+		if len(inFlight) == 0 && len(readiness) == 0 {
 			if cancellationRequested {
 				break
 			}
@@ -470,34 +480,73 @@ func (w *DeploymentWorkflow) Run(ctx restate.WorkflowContext, plan DeploymentPla
 			}
 		}
 
-		if len(inFlight) == 0 {
+		if len(inFlight) == 0 && len(readiness) == 0 {
 			continue
 		}
 
-		// --- Step 4d: Await the next in-flight completion ---
-		// Process completions in deterministic sorted-name order so that
-		// Restate journal replay always sees the same sequence of calls.
-		// Resources still execute in parallel; only the *processing* of
-		// their completions is serialised in a stable order.
-		//
-		// Using WaitFirst with map-derived futures is non-deterministic
-		// because Go map iteration order varies across runs. During
-		// replay, the SDK may resolve a different future first, causing
-		// a journal mismatch (code 570). Sorted-order await eliminates
-		// this class of non-determinism entirely.
-		resourceName, pending := nextInFlightCompletion(inFlight)
-		delete(inFlight, resourceName)
-		waitTimeout := restate.After(ctx, pending.timeout)
-		first, err := restate.WaitFirst(ctx, pending.invocation.Future(), waitTimeout)
+		// Provision completion, dispatch deadlines, and readiness polls are
+		// selected together. A pending readiness check therefore cannot hold
+		// independent DAG branches behind a blocking sleep loop.
+		event, err := waitForSchedulerEvent(ctx, inFlight, readiness)
 		if err != nil {
-			resource := exec.plan[resourceName]
-			if recErr := w.recordApplyFailure(ctx, plan.Key, plan.Workspace, state.Generation, exec, schedule, resourceName, resource.Kind, fmt.Sprintf("provision wait error: %v", err)); recErr != nil {
+			return DeploymentResult{}, fmt.Errorf("wait for scheduled resource event: %w", err)
+		}
+		resourceName := event.name
+		resource := exec.plan[resourceName]
+		if event.kind == schedulerReadinessResourceTimedOut || event.kind == schedulerReadinessMaxWaitTimedOut {
+			pending := readiness[resourceName]
+			delete(readiness, resourceName)
+			timeout := pending.timeout
+			operation := "resource readiness"
+			if event.kind == schedulerReadinessMaxWaitTimedOut {
+				timeout = pending.maxWait
+				operation = "resource readiness max wait"
+			}
+			errMsg := timeoutOutcomeMessage(operation, timeout)
+			if recErr := w.recordApplyFailure(ctx, plan.Key, plan.Workspace, state.Generation, exec, schedule, resourceName, resource.Kind, errMsg); recErr != nil {
 				return DeploymentResult{}, recErr
+			}
+			waitEvent, eventErr := NewResourceWaitTimeoutEvent(plan.Key, plan.Workspace, state.Generation, time.Time{}, resourceName, resource.Kind, errMsg)
+			if eventErr != nil {
+				return DeploymentResult{}, eventErr
+			}
+			EmitDeploymentCloudEventBestEffort(ctx, waitEvent)
+			continue
+		}
+		if event.kind == schedulerReadinessPoll {
+			pending := readiness[resourceName]
+			pending.probe = pending.waiter.BeginReadiness(ctx, pending.key)
+			continue
+		}
+		if event.kind == schedulerReadinessResponse {
+			pending := readiness[resourceName]
+			result, complete, waitErr := pending.probe.Result()
+			if waitErr != nil {
+				delete(readiness, resourceName)
+				if recErr := w.recordApplyFailure(ctx, plan.Key, plan.Workspace, state.Generation, exec, schedule, resourceName, resource.Kind, waitErr.Error()); recErr != nil {
+					return DeploymentResult{}, recErr
+				}
+				continue
+			}
+			if !complete {
+				continue
+			}
+			pending.probe = nil
+			if !result.Ready {
+				pending.poll = restate.After(ctx, pending.interval)
+				continue
+			}
+			delete(readiness, resourceName)
+			outputs := mergeReadinessOutputs(pending.outputs, result.Outputs)
+			if err := w.recordResourceReady(ctx, plan, state.Generation, exec, resourceName, resource, outputs); err != nil {
+				return DeploymentResult{}, err
 			}
 			continue
 		}
-		if first == waitTimeout {
-			resource := exec.plan[resourceName]
+
+		pending := inFlight[resourceName]
+		delete(inFlight, resourceName)
+		if event.kind == schedulerProvisionTimedOut {
 			errMsg := timeoutOutcomeMessage("resource provision", pending.timeout)
 			if recErr := w.recordApplyFailure(ctx, plan.Key, plan.Workspace, state.Generation, exec, schedule, resourceName, resource.Kind, errMsg); recErr != nil {
 				return DeploymentResult{}, recErr
@@ -645,6 +694,13 @@ func (w *DeploymentWorkflow) Run(ctx restate.WorkflowContext, plan DeploymentPla
 					continue
 				}
 
+				_, pollInterval, readinessTimeout, waitErr := readinessConfig(adapter, resource.Lifecycle, pending.timeout)
+				if waitErr != nil {
+					if recErr := w.recordApplyFailure(ctx, plan.Key, plan.Workspace, state.Generation, exec, schedule, resourceName, resource.Kind, waitErr.Error()); recErr != nil {
+						return DeploymentResult{}, recErr
+					}
+					continue
+				}
 				reProvInvocation, provErr := adapter.Provision(ctx, resource.Key, resourceAccount(resource, plan), decodedSpec, types.NormalizeLifecyclePolicy(resource.Lifecycle))
 				if provErr != nil {
 					if recErr := w.recordApplyFailure(ctx, plan.Key, plan.Workspace, state.Generation, exec, schedule, resourceName, resource.Kind,
@@ -664,10 +720,12 @@ func (w *DeploymentWorkflow) Run(ctx restate.WorkflowContext, plan DeploymentPla
 				conditions := dispatchedConditions(exec.conditionsFor(resourceName), dispatchTime, "resource operation re-dispatched after replacement")
 				exec.setConditions(resourceName, conditions)
 				inFlight[resourceName] = &inFlightProvision{
-					invocation: reProvInvocation,
-					adapter:    adapter,
-					timeout:    pending.timeout,
-					startedAt:  dispatchTime,
+					invocation:       reProvInvocation,
+					adapter:          adapter,
+					timeout:          pending.timeout,
+					deadline:         restate.After(ctx, pending.timeout),
+					readinessMaxWait: readinessTimeout,
+					pollInterval:     pollInterval,
 				}
 				continue
 			}
@@ -678,69 +736,23 @@ func (w *DeploymentWorkflow) Run(ctx restate.WorkflowContext, plan DeploymentPla
 			continue
 		}
 
-		resource := exec.plan[resourceName]
 		if waiter, ok := pending.adapter.(provider.ReadyWaiter); ok && waitEnabled(resource.Lifecycle) {
-			finishTime, timeErr := currentTime(ctx)
-			if timeErr != nil {
-				return DeploymentResult{}, timeErr
+			readiness[resourceName] = &pendingReadiness{
+				waiter:   waiter,
+				key:      resource.Key,
+				outputs:  outputs,
+				deadline: pending.deadline,
+				poll:     restate.After(ctx, 0),
+				interval: pending.pollInterval,
+				timeout:  pending.timeout,
+				maxWait:  pending.readinessMaxWait,
 			}
-			remainingTimeout := pending.timeout
-			if !pending.startedAt.IsZero() {
-				elapsed := finishTime.Sub(pending.startedAt)
-				if elapsed >= pending.timeout {
-					remainingTimeout = 0
-				} else {
-					remainingTimeout = pending.timeout - elapsed
-				}
+			if pending.readinessMaxWait > 0 {
+				readiness[resourceName].maxDeadline = restate.After(ctx, pending.readinessMaxWait)
 			}
-			outputs, err = waitForResourceReady(ctx, waiter, resource.Key, outputs, remainingTimeout, resource.Lifecycle)
-			if err != nil {
-				if recErr := w.recordApplyFailure(ctx, plan.Key, plan.Workspace, state.Generation, exec, schedule, resourceName, resource.Kind, err.Error()); recErr != nil {
-					return DeploymentResult{}, recErr
-				}
-				continue
-			}
+			continue
 		}
-
-		// Record the successful outputs in execution state. These outputs
-		// become available for hydrating downstream resource expressions.
-		readyAt, err := currentTime(ctx)
-		if err != nil {
-			return DeploymentResult{}, err
-		}
-		conditions := readyConditions(exec.conditionsFor(resourceName), readyAt, "resource ready")
-		exec.markReady(resourceName, outputs)
-		exec.setConditions(resourceName, conditions)
-		if err := updateDeploymentResource(ctx, plan.Key, ResourceUpdate{
-			Name:       resourceName,
-			Status:     types.DeploymentResourceReady,
-			Outputs:    outputs,
-			Conditions: conditions,
-		}); err != nil {
-			return DeploymentResult{}, err
-		}
-		readyEvent, eventErr := NewResourceReadyEvent(plan.Key, plan.Workspace, state.Generation, time.Time{}, resourceName, resource.Kind, outputs)
-		if eventErr != nil {
-			return DeploymentResult{}, eventErr
-		}
-		// resource.ready events are load-bearing: RollbackPlan is built
-		// exclusively from them (event_store.go), so a silently dropped ready
-		// event would orphan this resource in every future rollback. Must
-		// persist, not best-effort.
-		if err := EmitDeploymentCloudEvent(ctx, readyEvent); err != nil {
-			return DeploymentResult{}, err
-		}
-		if err := upsertResourceIndex(ctx, ResourceIndexEntry{
-			Kind:          resource.Kind,
-			Key:           resource.Key,
-			Account:       resource.Account,
-			AccountID:     resource.AccountID,
-			DeploymentKey: plan.Key,
-			ResourceName:  resourceName,
-			Workspace:     plan.Workspace,
-			Status:        string(types.DeploymentResourceReady),
-			CreatedAt:     plan.CreatedAt,
-		}); err != nil {
+		if err := w.recordResourceReady(ctx, plan, state.Generation, exec, resourceName, resource, outputs); err != nil {
 			return DeploymentResult{}, err
 		}
 	}
@@ -839,6 +851,67 @@ func (w *DeploymentWorkflow) Run(ctx restate.WorkflowContext, plan DeploymentPla
 	}
 
 	return exec.result(plan.Key, finalStatus, finalError), nil
+}
+
+func mergeReadinessOutputs(outputs, readinessOutputs map[string]any) map[string]any {
+	if len(readinessOutputs) == 0 {
+		return outputs
+	}
+	merged := make(map[string]any, len(outputs)+len(readinessOutputs))
+	for key, value := range outputs {
+		merged[key] = value
+	}
+	for key, value := range readinessOutputs {
+		merged[key] = value
+	}
+	return merged
+}
+
+func (w *DeploymentWorkflow) recordResourceReady(
+	ctx restate.WorkflowContext,
+	plan DeploymentPlan,
+	generation int64,
+	exec *executionState,
+	resourceName string,
+	resource PlanResource,
+	outputs map[string]any,
+) error {
+	readyAt, err := currentTime(ctx)
+	if err != nil {
+		return err
+	}
+	conditions := readyConditions(exec.conditionsFor(resourceName), readyAt, "resource ready")
+	exec.markReady(resourceName, outputs)
+	exec.setConditions(resourceName, conditions)
+	if err := updateDeploymentResource(ctx, plan.Key, ResourceUpdate{
+		Name:       resourceName,
+		Status:     types.DeploymentResourceReady,
+		Outputs:    outputs,
+		Conditions: conditions,
+	}); err != nil {
+		return err
+	}
+	readyEvent, err := NewResourceReadyEvent(plan.Key, plan.Workspace, generation, time.Time{}, resourceName, resource.Kind, outputs)
+	if err != nil {
+		return err
+	}
+	// resource.ready events are load-bearing: RollbackPlan is built exclusively
+	// from them, so a silently dropped event would orphan this resource in every
+	// future rollback.
+	if err := EmitDeploymentCloudEvent(ctx, readyEvent); err != nil {
+		return err
+	}
+	return upsertResourceIndex(ctx, ResourceIndexEntry{
+		Kind:          resource.Kind,
+		Key:           resource.Key,
+		Account:       resource.Account,
+		AccountID:     resource.AccountID,
+		DeploymentKey: plan.Key,
+		ResourceName:  resourceName,
+		Workspace:     plan.Workspace,
+		Status:        string(types.DeploymentResourceReady),
+		CreatedAt:     plan.CreatedAt,
+	})
 }
 
 func shouldAutoReplace(plan DeploymentPlan, err error) bool {

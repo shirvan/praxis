@@ -337,6 +337,7 @@ func (w *DeploymentDeleteWorkflow) Run(ctx restate.WorkflowContext, req DeleteRe
 					invocation: invocation,
 					adapter:    adapter,
 					timeout:    deleteTimeout,
+					deadline:   restate.After(ctx, deleteTimeout),
 				}
 			}
 		}
@@ -351,18 +352,13 @@ func (w *DeploymentDeleteWorkflow) Run(ctx restate.WorkflowContext, req DeleteRe
 			continue
 		}
 
-		resourceName, pending := nextInFlightDeleteCompletion(inFlight)
-		delete(inFlight, resourceName)
-		timeout := restate.After(ctx, pending.timeout)
-		first, err := restate.WaitFirst(ctx, pending.invocation.Future(), timeout)
+		resourceName, timedOut, err := waitForDeleteSchedulerEvent(ctx, inFlight)
 		if err != nil {
-			resource := exec.plan[resourceName]
-			if err := w.recordDeleteFailure(ctx, req.DeploymentKey, state.Workspace, state.Generation, exec, resourceName, resource.Kind, fmt.Sprintf("delete wait error: %v", err), req.Force); err != nil {
-				return DeploymentResult{}, err
-			}
-			continue
+			return DeploymentResult{}, fmt.Errorf("wait for scheduled delete event: %w", err)
 		}
-		if first == timeout {
+		pending := inFlight[resourceName]
+		delete(inFlight, resourceName)
+		if timedOut {
 			resource := exec.plan[resourceName]
 			errMsg := timeoutOutcomeMessage("resource delete", pending.timeout)
 			if err := w.recordDeleteFailure(ctx, req.DeploymentKey, state.Workspace, state.Generation, exec, resourceName, resource.Kind, errMsg, req.Force); err != nil {

@@ -116,34 +116,9 @@ func TestSGAdapter_ImplementsTimeoutDefaults(t *testing.T) {
 	assert.Equal(t, "5m", timeouts.Create)
 }
 
-// --- ReadyWaiter interface conformance ---
-
-func TestEC2Adapter_ImplementsReadyWaiter(t *testing.T) {
-	adapter := NewEC2AdapterWithAuth(nil)
-	_, ok := any(adapter).(ReadyWaiter)
-	assert.True(t, ok, "EC2Adapter should implement ReadyWaiter")
-}
-
-func TestRDSInstanceAdapter_ImplementsReadyWaiter(t *testing.T) {
-	adapter := NewRDSInstanceAdapterWithAuth(nil)
-	_, ok := any(adapter).(ReadyWaiter)
-	assert.True(t, ok, "RDSInstanceAdapter should implement ReadyWaiter")
-}
-
-func TestLambdaAdapter_ImplementsReadyWaiter(t *testing.T) {
-	adapter := NewLambdaAdapterWithAuth(nil)
-	_, ok := any(adapter).(ReadyWaiter)
-	assert.True(t, ok, "LambdaAdapter should implement ReadyWaiter")
-}
-
-func TestAuroraClusterAdapter_ImplementsReadyWaiter(t *testing.T) {
-	adapter := NewAuroraClusterAdapterWithAuth(nil)
-	_, ok := any(adapter).(ReadyWaiter)
-	assert.True(t, ok, "AuroraClusterAdapter should implement ReadyWaiter")
-}
-
-func TestS3Adapter_DoesNotImplementReadyWaiter(t *testing.T) {
-	adapter := NewS3AdapterWithAuth(nil)
-	_, ok := any(adapter).(ReadyWaiter)
-	assert.False(t, ok, "S3Adapter should not implement ReadyWaiter")
+func TestProductionRegistry_AllAdaptersImplementReadyWaiter(t *testing.T) {
+	for kind, adapter := range NewRegistry(nil).All() {
+		_, ok := adapter.(ReadyWaiter)
+		assert.Truef(t, ok, "%s must use the shared generic readiness check", kind)
+	}
 }
