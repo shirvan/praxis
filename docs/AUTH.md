@@ -74,7 +74,7 @@ The Auth Service supports three credential sources, resolved in the `resolveCred
 |---|---|---|---|
 | `static` | Dev/test (Moto). Direct `AccessKeyID`/`SecretAccessKey` | Cached indefinitely (no expiry) | None |
 | `role` | Production, multi-account. STS AssumeRole with target role ARN | Cached until 5 min before expiry | Proactive refresh 10 min before expiry via durable timer |
-| `default` | Fallback. Delegates to the standard AWS SDK credential chain (env vars → shared config → IMDS/ECS task role) | Cached indefinitely (SDK manages its own refresh) | None (SDK-managed) |
+| `default` | Fallback. Resolves the standard AWS SDK credential chain (env vars → shared config → IMDS/ECS task role) | The resolved credential snapshot is cached in Restate | Bounded refresh on provider expiry; callers never silently re-resolve a process-local chain |
 
 ### State Model
 
@@ -128,9 +128,9 @@ flowchart TD
 
 Key properties:
 
-- **Cache-first** — if a valid cached credential exists (non-nil, >5 min until expiry), it is returned immediately without any AWS API call.
+- **Cache-first** — if a valid cached credential exists (non-nil, >5 min until expiry), it is returned immediately without any AWS API call. This includes the resolved default chain snapshot.
 - **Crash-safe** — STS calls are wrapped in `restate.Run()`, journaled by Restate. On replay, completed calls return their journaled result.
-- **Proactive refresh** — for `role` sources, a durable timer schedules `RefreshCredentials` 10 minutes before session expiry.
+- **Proactive refresh** — for expiring role sessions, a durable timer schedules `RefreshCredentials` 10 minutes before session expiry. Provider operations that encounter expiry can also refresh through the bounded retry path. For the default source, AuthService re-resolves the configured AWS credential chain, rechecks the pinned account identity, and stores a fresh snapshot; drivers never silently consult a process-local chain.
 - **Stable identity** — the first successful resolution permanently binds the
   alias to the verified 12-digit AWS account ID. Later credential changes must
   resolve to the same account or fail with `409`; configure a new alias to move

@@ -61,7 +61,8 @@ Backward compatibility requires explicit owner approval.
 ## Error and reconciliation rules
 
 - Every AWS call is journaled and classified inside its `restate.Run` callback,
-  normally through `drivers.RunAWS`.
+  normally through `drivers.RunAWS`; this journals the RPC step, while provider
+  idempotency handles ambiguous external requests.
 - Terminal provider errors stay terminal; transient errors remain bare so
   Restate owns retries.
 - Provision is idempotent create-or-converge.

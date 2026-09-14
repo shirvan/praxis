@@ -62,7 +62,7 @@ The only coupling point is Restate itself, which acts as the message bus, state 
 | **Single instance** | One Restate container (the docker-compose default) | Local dev, small deployments |
 | **HA cluster** | Multi-node Restate with replicated log storage | Production self-hosted deployments |
 
-For self-hosted HA, Restate stores its log and state snapshots in an object store (S3). See [State & Backups](#state--backups) for details.
+For self-hosted HA, plan protection for Restate metadata, logs, partition store, and effective configuration together. S3 partition snapshots are one Restate feature, not a complete Praxis backup. See [State & Backups](#state--backups) for details.
 
 Managed Restate is intentionally not a Praxis alpha option. Do not point the
 chart at remote admin/ingress URLs; provisioning and registration for that
@@ -109,20 +109,22 @@ all driver packs and the bundled Restate instance.
 helm install praxis https://github.com/shirvan/praxis/releases/download/alpha/praxis-alpha-chart.tgz \
   --namespace praxis-system --create-namespace \
   --set aws.region=us-east-1 \
-  --set account.credentialSource=default
-
-# Wait for readiness
-kubectl -n praxis-system wait --for=condition=ready pod \
-  -l app.kubernetes.io/part-of=praxis --timeout=120s
+  --set account.credentialSource=default \
+  --wait --timeout 10m
 
 # Enable autoscaling for driver packs
 helm upgrade praxis https://github.com/shirvan/praxis/releases/download/alpha/praxis-alpha-chart.tgz \
   --namespace praxis-system \
+  --wait --timeout 10m \
   --set drivers.network.autoscaling.enabled=true \
   --set drivers.compute.autoscaling.enabled=true
 ```
 
-The Helm chart handles service registration with Restate automatically via a post-install Job.
+Always pass `--wait` and a deployment timeout to Helm installs and upgrades.
+The registration Job is a post-install/post-upgrade hook and runs after the
+Praxis workloads are ready. Chart-managed Secret changes roll workloads via
+checksum annotations; after changing an externally managed Secret, rerun
+`helm upgrade --reuse-values` to restart the workloads.
 
 Key Helm values:
 
@@ -439,8 +441,8 @@ During orchestration, each resource transitions through these statuses:
 Protected workspaces require an explicit operator decision before any
 deployment into them dispatches a single resource. The deployment workflow
 computes its full plan, transitions to `AwaitingApproval`, and suspends on a
-Restate durable promise — at zero cost, surviving restarts, for as long as the
-decision takes.
+Restate durable promise with no active worker while it waits; the persisted gate
+survives restarts for as long as the decision takes.
 
 ### Protecting a Workspace
 
@@ -532,8 +534,8 @@ Rules of the road:
 
 - Only generations that finished `Complete` are valid targets; anything else
   is rejected with a conflict.
-- The rollback is itself a new generation (with `rollback://gen-<N>`
-  provenance in its template path), so it is snapshotted and roll-back-able.
+- The rollback is itself a new generation and remains associated with the registered
+  template identity, so it is snapshotted and roll-back-able.
 - Rollbacks pass the standard submit guard and — in protected workspaces —
   the approval gate.
 - Generations older than the retention window lose their snapshots and can
@@ -598,27 +600,19 @@ graph LR
 
 ### Backup Strategy
 
-Restate persists its log and periodic state snapshots to an S3-compatible object store. This is Restate's built-in durability mechanism — not a Praxis feature, but the foundation Praxis depends on.
+[Restate's S3 partition snapshots](https://docs.restate.dev/server/snapshots) support operation, log trimming, and failover; they are not a complete backup by themselves. A recovery plan must cover Restate metadata, logs, partition store, and the effective server configuration. For a single-node deployment, stop Restate and atomically snapshot or archive the complete `restate-data` directory, then back up the configuration separately.
 
-For **self-hosted Restate** (single instance or HA cluster), configure the snapshot and log storage backend to write to S3:
-
-```toml
-# restate.toml (relevant excerpt)
-[worker.snapshots]
-destination = "s3://my-restate-snapshots/praxis/"
-```
-
-Restate automatically takes periodic snapshots of Virtual Object state and trims the write-ahead log. On recovery, Restate restores from the latest snapshot and replays any remaining log entries.
+For an HA cluster, follow Restate's cluster recovery procedure and test restoring the complete set of stores and configuration together. Do not assume that an S3 partition snapshot alone can reconstruct deployment metadata or journals.
 
 ### Recovery Model
 
 Because Praxis services are stateless:
 
-1. **Lost a driver container?** Start a new one and re-register it. Restate replays any in-flight invocations from the journal.
-2. **Lost Praxis Core?** Same — start a new one. All template and deployment state is in Restate.
-3. **Lost Restate?** Restore from S3 snapshots. Restate recovers all Virtual Object state, pending timers, and in-flight journals. Praxis services resume exactly where they left off.
+1. **Lost a driver container?** Start a new one and re-register it. Restate can replay durable invocations from its journal.
+2. **Lost Praxis Core?** Same — start a new one. Template and deployment state remains in Restate.
+3. **Lost Restate?** Restore the complete Restate data and configuration set, then re-register services. Recovery of an invocation still depends on the backed-up metadata, logs, partition store, and configuration all matching the same recovery point.
 
-There is nothing to back up on the Praxis side. Back up Restate's S3 bucket and you have the entire system state.
+There is no Praxis-side state volume. Back up the complete Restate installation and its configuration, and protect saved plans and other secret-bearing operational data separately.
 
 Treat the Restate data volume, snapshots, object-store bucket, journals, and
 admin UI as secret-bearing infrastructure. Execution plans can contain SSM-

@@ -137,7 +137,7 @@ that identity.
 | `Provision` | `(ObjectContext, ProvisionRequest) → (Outputs, error)` | Decode the typed spec plus lifecycle policy, then idempotently create or converge. |
 | `Import` | `(ObjectContext, ImportRef) → (Outputs, error)` | Adopt an existing cloud resource. Captures observed state as desired baseline. |
 | `Delete` | `(ObjectContext) → error` | Remove the resource. Fail terminally if unsafe (e.g., non-empty bucket). |
-| `Reconcile` | `(ObjectContext) → (ReconcileResult, error)` | Periodic drift detection. `reconcile: auto` corrects actionable drift; `observe` reports only. |
+| `Reconcile` | `(ObjectContext, ReconcileRequest) → (ReconcileResult, error)` | Periodic or on-demand drift detection. A scheduled request is timer-owned; a zero-value request is an immediate operator call. `reconcile: auto` corrects actionable drift; `observe` reports only. |
 | `ClearState` | `(ObjectContext) → error` | Explicitly clear all Virtual Object state after an orphan/reset operation. |
 
 ### Shared Handlers (Concurrent Reads)
@@ -149,6 +149,11 @@ These can run concurrently and never block exclusive handlers.
 | `GetStatus` | `(ObjectSharedContext) → (StatusResponse, error)` | Return lifecycle status, mode, generation. |
 | `GetOutputs` | `(ObjectSharedContext) → (Outputs, error)` | Return resource outputs (ARN, endpoint, etc.). |
 | `GetInputs` | `(ObjectSharedContext) → (Spec, error)` | Return the stored desired input used by observe-before-act planning. |
+
+A provider `Create` result's `Created` flag is durable ownership evidence. Requested
+names or seed outputs alone do not authorize cleanup after an ambiguous or failed
+create; the kernel only records ownership after explicit creation evidence or a
+verified provider identity.
 
 The Restate SDK discovers the generic handler set by reflection. Production packs
 must bind drivers through `genericbinding.Reflect`, which enforces the generic
@@ -233,7 +238,9 @@ Key properties:
 
 - **Idempotent** — calling Provision twice with the same spec produces the same result
 - **Convergent** — calling Provision with an updated spec adjusts the resource to match
-- **Crash-safe** — every AWS call is wrapped in `restate.Run()`, journaled by Restate. On replay, completed calls return their journaled result without re-executing.
+- **Crash-safe** — every AWS call is wrapped in `restate.Run()`, so Restate can
+  reuse a completed journal entry on replay. This does not guarantee that an
+  external AWS request was executed only once after an ambiguous response.
 
 ---
 
@@ -316,7 +323,9 @@ func (d *Driver) scheduleReconcile(ctx restate.ObjectContext, state *State) {
 ### Properties
 
 - **Crash-proof** — the timer is a durable Restate invocation. It fires even if the driver restarts.
-- **Deduplicated** — no duplicate AWS calls on replay (all wrapped in `restate.Run()`).
+- **Journal-aware** — completed callback results are reused on replay; provider
+  idempotency and observe-before-act logic handle requests whose outcome was
+  ambiguous at the network boundary.
 - **Self-healing** — managed resources converge back to desired state automatically.
 
 ---
@@ -666,6 +675,8 @@ Key: `<region>~<functionName>`. Scope: Region.
 
 Manages AWS Lambda layers (versioned, immutable per version). Spec fields: `region`, `layerName`, `description`, `compatibleRuntimes`, `code`.
 
+Praxis reserves 157 characters of the AWS layer-version description for an internal ownership and publication marker. The marker is removed from observed descriptions and is used to recover only the exact version after an ambiguous publish response. User descriptions are therefore limited to 99 characters of Lambda's 256-character description limit. Deletion removes only versions carrying this object's ownership marker; imported or otherwise unmarked versions are retained.
+
 Outputs: `layerArn`, `layerVersionArn`, `version`, `codeSha256`.
 
 Key: `<region>~<layerName>`. Scope: Region.
@@ -866,15 +877,25 @@ Adapters may implement `TimeoutDefaultsProvider` to declare per-kind operation t
 
 All other resource kinds fall back to the system default of 5 minutes.
 
-### Observer
+### Planning and observation
 
-Adapters may implement the `Observer` interface for a fast observe-before-act path. The `Observe` method checks whether the resource exists and is up-to-date without modifying it. If up-to-date, the orchestrator skips provision.
+The planner uses a typed provider probe for current cloud state and the driver's
+read-only `GetInputs` snapshot for accepted desired fields that providers do not
+expose (for example write-only passwords or Lambda code references). `GetStatus`
+and `GetOutputs` support status and output reads; they are not substitutes for the
+provider probe used to build a plan. Sensitive values are masked in plan diffs.
+`ignoreChanges` removes a field from both planning and reconciliation.
 
-Observers implemented: S3, VPC, SecurityGroup.
+The kernel owns this observe-before-act path; there is no separate Core `Observer`
+interface. Provider packages supply typed observation and drift hooks through the
+generic descriptor.
 
 ### WaitReady
 
-Adapters may implement `ReadyWaiter` to poll the driver's status after provision completes and before marking the resource as ready. This handles slow-starting resources:
+Generic adapters provide `ReadyWaiter` for asynchronous post-provision checks. The
+orchestrator polls status and then reads normalized outputs after the driver reports
+`Ready`; independent resources are not blocked while this readiness phase runs.
+This handles slow-starting resources:
 
 - **EC2**: polls until instance status is Ready
 - **RDS**: polls until DB instance is available

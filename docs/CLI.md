@@ -645,7 +645,7 @@ remain consistent.
 
 Resources with `lifecycle.preventDestroy: true` cannot be deleted by default. The delete workflow fails with a terminal error identifying the protected resource. To proceed, either update the template to remove or disable `preventDestroy`, re-deploy, then retry the delete — or use `--force` to override the protection (an audit event is emitted for each overridden resource).
 
-When deleting a deployment that has a stuck apply workflow (e.g., hard-killed via the Restate admin API), the delete workflow waits up to 60 seconds for the apply to drain, then force-transitions the deployment to `Cancelled` and proceeds with teardown.
+When deleting a deployment that has a stuck apply workflow (e.g., hard-killed via the Restate admin API), the delete workflow waits for the largest configured provision timeout plus one poll interval, with a 60-second minimum. If the apply remains active, delete returns a terminal conflict with an unknown outcome and leaves the apply state unchanged; observe or recover the apply before retrying delete.
 
 Before prompting for confirmation, `praxis delete` now shows a **destroy plan** listing all resources that will be removed (in reverse topological order) and any that will be skipped.
 
@@ -806,9 +806,8 @@ praxis rollback payments --to 1 -o json
 
 Only the most recent generations are retained (currently 10); only
 generations whose final status is `Complete` are accepted. The rollback
-becomes a new generation itself — visible in `praxis list generations` with
-a `rollback://gen-<N>` template path — and honors approval gates in
-protected workspaces.
+becomes a new generation itself and retains the registered template identity
+in `praxis list generations`; it honors approval gates in protected workspaces.
 
 ## approve / reject
 

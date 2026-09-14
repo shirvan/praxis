@@ -27,6 +27,8 @@ Every Praxis handler can be re-invoked by Restate. Check:
 - [ ] `Delete` returns nil if already deleted
 - [ ] No side effects in `GetStatus` / `GetOutputs`
 - [ ] State is set before returning (crash between API call and state set = safe retry)
+- [ ] At create time, `CreateResult.Created` is set only on explicit creation evidence; verified existing ownership and successful import are also valid ownership paths, while requested names or seed outputs alone are not
+- [ ] Provider write-only inputs are listed in the generic adapter descriptor when live observation cannot compare them; sensitive plan values are masked and `ignoreChanges` is honored
 
 ### 3. Error Handling
 

@@ -11,7 +11,7 @@ Praxis templates are CUE values with optional `variables` and `data` sections pl
 variables: {
   application: string & =~"^[a-z][a-z0-9-]{2,30}$"
   environment: "dev" | "staging" | "prod"
-  region: string | *"us-west-2"
+  region: string // required unless a workspace supplies the default
 }
 
 resources: archive: {

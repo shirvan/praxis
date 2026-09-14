@@ -35,7 +35,9 @@ Use `lifecycle.preventDestroy` for resources whose deletion needs explicit templ
 
 ## Events and outputs
 
-Treat event sinks, stored outputs, CLI JSON, and Restate state as operational data. Avoid exposing provider secrets as resource outputs. Restrict sink destinations and protect backups of the Restate state and log.
+Treat event sinks, stored outputs, CLI JSON, and Restate state as operational data. Avoid exposing provider secrets as resource outputs. Restrict sink destinations and protect the complete Restate recovery set: metadata,
+logs, partition store, effective configuration, and the data directory. S3
+partition snapshots alone are not a complete backup.
 
 :::tip[Full reference]
 For credential sources and account boundaries, see [Accounts and authentication](https://github.com/shirvan/praxis/blob/main/docs/AUTH.md). For production hardening and operational controls, see the [operator guide](https://github.com/shirvan/praxis/blob/main/docs/OPERATORS.md).

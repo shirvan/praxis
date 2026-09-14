@@ -180,6 +180,7 @@ func (o *operations) Observe(ctx restate.ObjectContext, desired {Resource}Spec, 
 func (o *operations) Create(ctx restate.ObjectContext, desired {Resource}Spec) (kernel.CreateResult[{Resource}Outputs], error) { /* Create + wait */ }
 func (o *operations) Converge(ctx restate.ObjectContext, desired {Resource}Spec, observed ObservedState, currentOutputs {Resource}Outputs) ({Resource}Outputs, error) { /* mutable fields; return committed outputs */ }
 func (o *operations) Delete(ctx restate.ObjectContext, desired {Resource}Spec, outputs {Resource}Outputs) error { /* idempotent delete */ }
+
 func (o *operations) Import(ctx restate.ObjectContext, ref types.ImportRef) (kernel.Observation[ObservedState], error) { /* lookup */ }
 
 func NewGeneric{Resource}Driver(auth authservice.AuthClient) *kernel.Driver[{Resource}Spec, {Resource}Outputs, ObservedState] {
@@ -200,7 +201,14 @@ func NewGeneric{Resource}Driver(auth authservice.AuthClient) *kernel.Driver[{Res
 }
 ```
 
-Use `drivers.RunAWS` for provider calls. Delete must fail clearly when provider
+`Reconcile` receives `types.ReconcileRequest`: a zero-value request is an immediate
+operator call, while `Scheduled=true` is reserved for the driver's durable timer.
+Use `drivers.RunAWS` for provider calls. Return `CreateResult{Created: true}` only
+when the provider response or a verified follow-up read proves this invocation
+owns the resource. If a field is write-only at the provider API (for example a
+password or code reference), list its accepted input path in the Core generic
+adapter descriptor so planning can compare it with the prior desired input.
+Honor `ignoreChanges` for those paths as well. Delete must fail clearly when provider
 prerequisites are not satisfied; do not add a cleanup handler. For
 server-defaulted spec fields, declare
 `LateInitialization: true` and supply the pure `LateInitialize` descriptor hook.

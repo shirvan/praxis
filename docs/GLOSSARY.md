@@ -98,7 +98,9 @@ constructed. Core prefixes every scope with the stable AWS account ID. See
 
 **Reconcile** — Periodic check (5-min durable timer) comparing desired vs observed state. Managed resources get drift corrected. Observed resources report drift only. See [DRIVERS.md](DRIVERS.md).
 
-**Restate** — Durable execution platform. Provides Virtual Objects, workflows, journals, timers, and exactly-once semantics. Praxis services are stateless; Restate owns all state. See [PRAXIS_ARCHITECTURE.md](PRAXIS_ARCHITECTURE.md).
+**Restate** — Durable execution platform. Provides Virtual Objects, workflows, journals, and timers. Its journal can
+reuse completed durable RPC steps; external provider side effects still depend on
+provider idempotency and recovery checks. Praxis services are stateless; Restate owns all state. See [PRAXIS_ARCHITECTURE.md](PRAXIS_ARCHITECTURE.md).
 
 **Resource** — A managed infrastructure entity (e.g., S3 bucket, VPC, EC2 instance). Lifecycle: Pending → Provisioning → Ready ↔ Error → Deleting → Deleted. See [DRIVERS.md](DRIVERS.md).
 

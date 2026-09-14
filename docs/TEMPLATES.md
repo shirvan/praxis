@@ -74,6 +74,7 @@ resources: {
     sg: ec2.#SecurityGroup & {
         metadata: name: "\(variables.name)-\(variables.environment)-sg"
         spec: {
+            region:      "us-east-1"
             groupName:   "\(variables.name)-\(variables.environment)-sg"
             description: "Security group for \(variables.name)"
             vpcId:       variables.vpcId
@@ -174,6 +175,7 @@ resources: {
         kind:       "SecurityGroup"
         metadata: name: "web-sg"
         spec: {
+            region:      "us-east-1"
             groupName:   "web-sg"
             description: "Web security group"
             vpcId:       "${data.existingVpc.outputs.vpcId}"
@@ -562,7 +564,7 @@ Control post-provision readiness polling. For adapters that implement `ReadyWait
 lifecycle: {
     wait: {
         enabled: true        // default: true — disable to skip readiness checks
-        pollInterval: "10s"  // how often to poll — default: 5s
+        pollInterval: "10s"  // how often to poll — default: 10s
         maxWait: "30m"       // maximum wait — default: uses the create timeout
     }
 }
@@ -1261,6 +1263,7 @@ resources: {
     sg: ec2.#SecurityGroup & {
         metadata: name: "\(variables.name)-\(variables.environment)-sg"
         spec: {
+            region:      "us-east-1"
             groupName: "\(variables.name)-\(variables.environment)-sg"
             vpcId:     variables.vpcId
             // ...

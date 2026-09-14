@@ -15,7 +15,7 @@ praxis plan stack.cue \
   -f prod.vars.json
 ```
 
-The plan compares desired resources with stored Praxis state and live provider observations. It reports creates, updates, replacements, deletes, and unchanged resources with field-level differences when the driver exposes them.
+The plan compares desired resources with stored Praxis state and live provider observations. It reports creates, updates, replacements, deletes, and unchanged resources with field-level differences when the driver exposes them. Generic adapters also compare accepted desired inputs for provider write-only fields, such as passwords or Lambda code references; sensitive values are masked, and `ignoreChanges` suppresses those paths.
 
 Save a plan for review:
 

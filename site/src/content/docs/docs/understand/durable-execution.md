@@ -24,7 +24,7 @@ restart: "process restarts" {
 
 request -> driver
 driver -> journal: "record step"
-journal -> aws: "run provider call once"
+journal -> aws: "run provider call"
 aws -> journal: "record result"
 restart -> driver: "replay handler"
 journal -> driver: "reuse completed result"
@@ -32,7 +32,7 @@ journal -> driver: "reuse completed result"
 
 ## Journaled side effects
 
-Provider calls run inside `restate.Run()` callbacks. Restate journals the callback result. When a handler replays after a failure, completed journal entries are reused instead of blindly restarting the entire handler from the beginning.
+Provider calls run inside `restate.Run()` callbacks. Restate journals the callback result. When a handler replays after a failure, completed journal entries are reused instead of blindly restarting the entire handler from the beginning. This journals the durable RPC step; AWS may still retry or return an ambiguous outcome, so drivers use provider idempotency and observe-before-act recovery.
 
 This is why error classification happens inside the callback. A transient AWS failure must reach Restate as retryable. A terminal provider response must be marked terminal before Restate decides what to do next.
 

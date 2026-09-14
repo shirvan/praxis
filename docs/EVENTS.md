@@ -592,7 +592,7 @@ praxis observe Deployment/myapp-prod --output json
 
 ### Audit Trail via Event Queries
 
-Each deployment's event stream is a complete, ordered audit trail:
+Each deployment's retained event stream is an ordered record of accepted lifecycle, drift, policy, and command events. Retention settings determine how far back it can be queried:
 
 ```bash
 # Full timeline for a deployment

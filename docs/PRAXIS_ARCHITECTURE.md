@@ -32,7 +32,7 @@ graph TD
         DS["Deployment State, Index, Events<br/>(Virtual Objects)"]
     end
 
-    Core -->|"Restate RPC, durable, exactly-once"| Drivers
+    Core -->|"Restate RPC, journaled"| Drivers
 
     subgraph Drivers["DRIVER LAYER (grouped by domain)"]
         D1["Driver Pack A"]
@@ -66,7 +66,9 @@ The usual approaches:
 - **Message queues + idempotent consumers** - eventual consistency headaches, dead letter queues
 - **Kubernetes controllers** - works, but you need a full cluster
 
-Durable execution solves this structurally. Every operation is journaled. If a service crashes mid-call, the runtime replays the journal from the last checkpoint without re-executing completed steps. This gives you:
+Durable execution solves this structurally. Every operation is journaled. If a service crashes mid-call, the runtime replays the journal from the last checkpoint without re-executing completed steps. This gives durable replay of completed RPC steps. External provider calls can
+still be retried after an ambiguous response and must use idempotency or
+observe-before-act recovery. This gives you:
 
 | Property | How Restate Provides It | K8s Equivalent |
 |----------|------------------------|----------------|
@@ -74,7 +76,7 @@ Durable execution solves this structurally. Every operation is journaled. If a s
 | Single-writer per resource | Exclusive handlers | Controller leader election |
 | Crash recovery | Journal replay | Controller restart + re-list |
 | Periodic reconciliation | Durable timers | Informer watches + work queues |
-| Inter-service calls | Exactly-once RPC | N/A (controllers typically poll) |
+| Inter-service calls | Journaled durable RPC; provider side effects use idempotency | N/A (controllers typically poll) |
 
 You get the same correctness guarantees without operating a distributed consensus system.
 

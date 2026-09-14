@@ -6,7 +6,7 @@
 
 ---
 
-> Praxis is in alpha, with limited real world testing.
+> Praxis is in alpha, with limited real world testing. Alpha upgrades may change wire contracts, durable state, saved plans, and templates; upgrade Core, all driver packs, the CLI, and chart together, and regenerate saved artifacts when required.
 
 Infrastructure-as-code tools stop paying attention the moment `apply`
 returns. A security group opened "temporarily" in the console, a tag removed
@@ -19,7 +19,7 @@ Praxis does both halves without the cluster. You declare resources in typed,
 validated [CUE](https://cuelang.org/) templates; Praxis provisions them in
 dependency order, then keeps checking: every resource is re-compared against
 reality on a five-minute interval, drift is corrected (or just reported —
-your choice per resource), and every change lands in an audit event stream.
+your choice per resource), with deployment and drift transitions recorded in an event stream.
 The whole stack runs from Docker Compose on a laptop or as a self-hosted
 deployment with Restate.
 
@@ -47,9 +47,9 @@ praxis observe Deployment/orders
 ```
 
 Praxis is built on [Restate](https://restate.dev), a durable execution
-engine. Every AWS API call is journaled: if anything crashes mid-provision,
-execution resumes where it stopped — no duplicate resources, no half-applied
-state. Each resource is a single-writer stateful object, so there are no
+engine. Durable Restate RPC invocations survive process crashes and resume
+from their journal. Provider calls can still be retried after an ambiguous
+network outcome, so each driver must use provider idempotency and observe-before-act checks. Each resource is a single-writer stateful object, so there are no
 racing updates and no distributed locks.
 
 For the full reasoning behind the design, read the
@@ -95,14 +95,14 @@ None of them let you declare infrastructure, have it continuously converged, and
 | **Execution model** | Plan → Apply (imperative, manual) | Continuous reconciliation | Continuous reconciliation |
 | **Runtime requirement** | CLI + state backend | Kubernetes cluster | Restate server (single binary) |
 | **Drift detection** | Manual (`terraform plan`) | Automatic | Automatic |
-| **Execution guarantee** | None (can leave partial state) | At-least-once | **Exactly-once** (journaled) |
+| **Coordination guarantee** | None (can leave partial state) | At-least-once | **Durable RPC journaling** |
 | **Crash recovery** | Manual intervention | Controller restart + re-reconcile | Automatic journal replay |
 | **Dependency resolution** | Provider-determined | Composition functions | DAG from output expressions |
 | **Template language** | HCL | YAML + Compositions | CUE |
 
 ### Key Capabilities
 
-**Durable Execution.** Every AWS API call is journaled by Restate. If a driver crashes mid-provision, execution resumes from the journal — no duplicate calls, no partial state.
+**Durable Execution.** Restate journals the durable RPC steps around each driver operation. A crashed invocation can resume from its journal, while AWS requests remain subject to provider retries, idempotency, and ambiguous outcomes.
 
 **Continuous Reconciliation.** Drivers automatically detect and correct configuration drift on a 5-minute interval using Restate's durable timers. No external cron, no polling infrastructure.
 
@@ -120,7 +120,7 @@ None of them let you declare infrastructure, have it continuously converged, and
 
 **Lifecycle Protection.** Mark resources with `preventDestroy` to block accidental deletion, or `ignoreChanges` to let external systems co-manage specific fields without Praxis fighting for control.
 
-**Approval Gates.** Mark a workspace as protected and every deployment into it suspends — durably, at zero cost, for as long as it takes — until an operator runs `praxis approve` or `praxis reject`. Decisions land in the deployment event stream as an audit trail of who approved what, when, and why.
+**Approval Gates.** Mark a workspace as protected and every deployment into it suspends durably with no active worker while it waits for `praxis approve` or `praxis reject`; its persisted state survives restarts. Decisions land in the deployment event stream with the caller-supplied identity, comment, and event time. The identity is an input to the command, so protect ingress access accordingly.
 
 **Point-in-Time Rollback.** Every apply snapshots its plan as a generation. `praxis rollback <key> --to <generation>` replays a known-good generation: changed specs are reverted, resources added since are deleted, resources removed since are re-provisioned — and the rollback itself becomes a new, roll-back-able generation.
 
@@ -190,26 +190,31 @@ the bundled Restate runtime.
 ```bash
 # Deploy with bundled Restate
 helm install praxis https://github.com/shirvan/praxis/releases/download/alpha/praxis-alpha-chart.tgz \
-  --namespace praxis-system --create-namespace
-
-# Wait for readiness
-kubectl -n praxis-system wait --for=condition=ready pod \
-  -l app.kubernetes.io/part-of=praxis --timeout=120s
+  --namespace praxis-system --create-namespace \
+  --wait --timeout 10m
 
 # (Optional) Enable autoscaling for driver packs
 helm upgrade praxis https://github.com/shirvan/praxis/releases/download/alpha/praxis-alpha-chart.tgz \
   --namespace praxis-system \
+  --wait --timeout 10m \
   --set drivers.network.autoscaling.enabled=true \
   --set drivers.compute.autoscaling.enabled=true
 ```
 
-Service registration with Restate is handled automatically by a post-install hook. Raw YAML manifests (without Helm) are available in [`examples/ops/k8s/`](examples/ops/k8s/) for environments where Helm is not an option.
+Use `--wait` and a deployment timeout on every install or upgrade. The chart's
+post-install/post-upgrade registration hook runs after the workloads become
+ready and then registers their service endpoints. If a chart-managed Secret is
+replaced, its checksum rolls the workloads automatically; content changes to
+an externally managed Secret require rerunning `helm upgrade --reuse-values`
+to restart the workloads.
+
+Raw YAML manifests (without Helm) are available in [`examples/ops/k8s/`](examples/ops/k8s/) for environments where Helm is not an option.
 
 #### Production Readiness
 
 Restate is built for production workloads:
 
-- **State & log backups** — Self-hosted Restate stores its log and state snapshots in S3 (or S3-compatible storage) for durable backup and recovery.
+- **Restate data protection** — [S3 partition snapshots](https://docs.restate.dev/server/snapshots) alone are not a complete backup. Protect Restate metadata, logs, partition store, effective configuration, and the data directory together; for a single node, stop Restate or take an atomic volume snapshot before archiving.
 - **High availability** — Multi-node Restate clusters with replicated log storage for fault tolerance.
 
 Managed Restate is not a supported Praxis alpha deployment mode. It requires

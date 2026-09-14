@@ -12,7 +12,8 @@ The orchestrator is built on three Restate primitives:
 
 - **Workflows** — run-once-per-key execution for apply and delete flows
 - **Virtual Objects** — durable state for deployments, listing indexes, and event feeds
-- **Durable RPC** — exactly-once inter-service calls from workflows to drivers
+- **Durable RPC** — journaled inter-service calls from workflows to drivers; AWS
+  side effects still require provider idempotency and ambiguous-outcome recovery
 
 ---
 
@@ -210,7 +211,7 @@ that did not finish `Complete`) and resubmits it through the same
 the inverse changes — drivers converge specs that changed, `removeMissing`
 deletes resources added since the target generation in reverse dependency
 order, and resources removed since are re-provisioned. The rollback becomes
-a new generation (template path `rollback://gen-<N>`), passes the submit
+a new generation while retaining the registered template identity, passes the submit
 guard, and honors workspace protection.
 
 Read handlers: `DeploymentStateObj/ListGenerations` (the history index) and
@@ -221,7 +222,7 @@ Read handlers: `DeploymentStateObj/ListGenerations` (the history index) and
 The `DeploymentDeleteWorkflow` handles deployment teardown:
 
 1. Read current DeploymentState
-2. **Drain wait**: If an apply workflow is still running, poll every 2 seconds until it reaches a terminal state. After 60 seconds of draining, the delete workflow force-transitions the deployment to `Cancelled` and proceeds — this handles hard-killed apply workflows that left the deployment stuck at `Running` or `Pending`.
+2. **Drain wait**: If an apply workflow is still running, poll every 2 seconds until it reaches a terminal state. The drain budget is the largest configured provision timeout plus one poll interval, with a 60-second minimum. If the apply is still active at that deadline, delete returns a terminal conflict with an unknown outcome and leaves the apply state unchanged; observe or recover the apply before retrying delete.
 3. Reconstruct the dependency graph from stored resource metadata
 4. Compute reverse topological order
 5. For each resource in reverse order:
@@ -663,11 +664,12 @@ Operators should treat a timeout as requiring observation before another destruc
 
 ## Observe-Before-Act
 
-Before dispatching a provision call, the orchestrator optionally observes the resource's current state. Adapters that implement the `Observer` interface provide a fast `Observe()` path that checks whether the resource exists and is up-to-date.
-
-If the resource is observed as existing and up-to-date, the provision is skipped — its stored outputs are hydrated into dependents without an unnecessary API call. This reduces AWS API usage and speeds up re-apply operations.
-
-Adapters without `Observer` fall back to `ObserveStoredState()` which reads the driver's GetStatus/GetInputs/GetOutputs handlers.
+The command-time planner uses a typed provider probe plus accepted desired input
+snapshots for fields providers do not expose. During a workflow, every accepted
+resource is dispatched to `Provision`; the kernel performs its live provider
+observation and skips provider writes when the resource is already converged.
+Sensitive values are masked in plan output, and `ignoreChanges` applies to both
+planning and reconciliation. There is no separate Core `Observer` interface.
 
 ---
 
@@ -685,7 +687,11 @@ A resource is retried only if it has remaining attempts and the backoff timer ha
 
 ## Wait Conditions
 
-After a resource is provisioned, adapters that implement `ReadyWaiter` are polled until the resource reports actual readiness. This handles slow-starting resources like RDS instances, EC2 instances, and Lambda functions where the provider API returns success before the resource is usable.
+After a resource is provisioned, the orchestrator uses the adapter's asynchronous
+`ReadyWaiter` in two stages: it polls the driver's status, then reads normalized
+outputs once the status is `Ready`. This handles slow-starting resources like RDS
+instances, EC2 instances, and Lambda functions while independent graph branches
+continue running.
 
 Wait behavior is configurable per resource via `lifecycle.wait`:
 
@@ -693,8 +699,8 @@ Wait behavior is configurable per resource via `lifecycle.wait`:
 lifecycle:
   wait:
     enabled: true        # default: true
-    pollInterval: "10s"  # default: 5s
-    maxWait: "30m"       # default: uses the create timeout
+    pollInterval: "10s"  # default: 10s
+    maxWait: "30m"       # default: uses the remaining resource budget
 ```
 
 If wait is disabled (`enabled: false`), the resource is marked ready immediately after the provision call succeeds.

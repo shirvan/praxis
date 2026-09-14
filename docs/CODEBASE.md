@@ -87,7 +87,7 @@ Shared driver code:
 - `internal/drivers/resource_key.go` — Validates account-scoped driver object keys
 - `internal/drivers/tags.go` — Tag comparison helpers
 - `internal/drivers/drift_events.go` — Drift event emission
-- `internal/drivers/autherr.go` — Auth error classifiers
+- `internal/drivers/aws_run.go` — Shared AWS and credential error boundaries
 - `internal/drivers/awserr/classify.go` — Shared AWS error classifiers
 
 ## Provider Adapters (`internal/core/provider/`)
@@ -95,9 +95,8 @@ Shared driver code:
 One adapter per driver, plus shared infrastructure:
 - `{resource}_adapter.go` — Implements `provider.Adapter` interface
 - `{resource}_adapter_test.go` — Spec decoding tests
-- `registry.go` — Central registry, `NewRegistry()` wires all 51 adapters
+- `registry.go` — Adapter interface and central registry; `NewRegistry()` wires all 51 adapters
 - `keys.go` — Provider-key assembly plus `ScopeKey()`/`SplitScopedKey()` account identity
-- `adapter.go` — Adapter interface definition
 
 ## Shared Types (`pkg/types/`)
 
@@ -126,8 +125,8 @@ One adapter per driver, plus shared infrastructure:
 | Error handling | `internal/drivers/awserr/classify.go` → `internal/core/template/errors.go` |
 | Event flow | `internal/core/orchestrator/event_bus.go` → `event_store.go` → `notification_sinks.go` (router + keyed outbox) |
 | Ownership/state move | `resource_event_bridge.go` → `deployment_state.go` → `state_move_workflow.go` |
-| Saved-plan validation | `internal/core/command/saved_plan.go` → `saved_plan_validation.go` → `orchestrator/plan_validation.go` |
-| Auth flow | `internal/core/authservice/service.go` → `client.go` → `internal/core/auth/registry.go` |
+| Saved-plan validation | `internal/core/command/saved_plan.go` → `saved_plan_validation.go` + `execution_plan_validation.go` → `orchestrator/plan_validation.go` |
+| Auth flow | `internal/core/authservice/service.go` → `internal/core/authservice/client.go` → `internal/core/auth/auth.go` |
 
 ## See Also
 

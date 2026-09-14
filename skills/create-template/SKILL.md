@@ -19,7 +19,7 @@ Variables are user inputs supplied at deploy time:
 ```cue
 variables: {
     env:    string & ("dev" | "staging" | "prod")    // required enum
-    region: string | *"us-east-1"                     // optional with default
+    region: string                                      // required unless a workspace supplies it
     name:   string                                     // required string
     count:  int & >=1 & <=10 | *1                     // constrained with default
 }
@@ -114,6 +114,7 @@ resources: {
     mySg: {
         kind: "SecurityGroup"
         spec: {
+            region: variables.region
             vpcId: "${data.existingVpc.outputs.vpcId}"  // resolved at compile time
         }
     }
