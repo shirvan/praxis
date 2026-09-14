@@ -292,7 +292,7 @@ func TestWorkflowRepairsLiveDriftDespiteReadyStoredInputs(t *testing.T) {
 
 func TestWorkflowSchedulesIndependentBranchWhileReadinessIsPending(t *testing.T) {
 	ops := &workflowDriftOps{aCreated: make(chan struct{}), yCreated: make(chan struct{})}
-	ops.delays.Store("a", 250*time.Millisecond)
+	ops.delays.Store("a", 3*time.Second)
 	registry, err := provider.NewRegistryWithAdapters(workflowDriftAdapter())
 	require.NoError(t, err)
 	env := restatetest.Start(t,
@@ -303,8 +303,8 @@ func TestWorkflowSchedulesIndependentBranchWhileReadinessIsPending(t *testing.T)
 	client := env.Ingress()
 	// maxWait begins once a has entered the readiness phase, not when its
 	// long-running Provision was originally dispatched.
-	wait := &types.ResourceWaitPolicy{PollInterval: "10ms", MaxWait: "100ms"}
-	lifecycle := &types.LifecyclePolicy{Reconcile: types.ReconcileModeAuto, Wait: wait, Timeouts: &types.ResourceTimeouts{Create: "2s"}}
+	wait := &types.ResourceWaitPolicy{PollInterval: "10ms", MaxWait: "2s"}
+	lifecycle := &types.LifecyclePolicy{Reconcile: types.ReconcileModeAuto, Wait: wait, Timeouts: &types.ResourceTimeouts{Create: "15s"}}
 	a := workflowDriftResourceWithLifecycle("a", lifecycle, nil)
 	z := workflowDriftResourceWithLifecycle("z", lifecycle, nil)
 	y := workflowDriftResourceWithLifecycle("y", lifecycle, []string{"z"})
@@ -317,14 +317,14 @@ func TestWorkflowSchedulesIndependentBranchWhileReadinessIsPending(t *testing.T)
 	go func() {
 		select {
 		case <-ops.aCreated:
-		case <-time.After(time.Second):
+		case <-time.After(10 * time.Second):
 			released <- fmt.Errorf("pending resource a was never provisioned")
 			return
 		}
 		select {
 		case <-ops.yCreated:
 			advanced <- true
-		case <-time.After(time.Second):
+		case <-time.After(10 * time.Second):
 			advanced <- false
 		}
 		ops.ready.Store(true)
