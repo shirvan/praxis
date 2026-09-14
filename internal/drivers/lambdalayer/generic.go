@@ -86,9 +86,15 @@ func (o *genericOperations) Create(ctx restate.ObjectContext, desired LambdaLaye
 	if err != nil {
 		return kernel.CreateResult[LambdaLayerOutputs]{}, drivers.ClassifyCredentialError(err)
 	}
-	outputs, err := publishConfiguredLayer(ctx, api, desired)
-	return kernel.CreateResult[LambdaLayerOutputs]{Created: err == nil,
-		SeedOutputs: outputs}, err
+	published, err := publishLayer(ctx, api, desired)
+	if err != nil {
+		return kernel.CreateResult[LambdaLayerOutputs]{}, err
+	}
+	result := kernel.CreateResult[LambdaLayerOutputs]{Created: true, SeedOutputs: published}
+	// Permission synchronization is a separate durable action. If it fails,
+	// keep the confirmed publication evidence so the kernel can safely retain
+	// ownership and later reconcile permissions without republishing content.
+	return result, syncPublishedLayerPermissions(ctx, api, desired, published.Version)
 }
 func (o *genericOperations) ConvergeProvisionChange(ctx restate.ObjectContext, previous, next LambdaLayerSpec, _ ObservedState, currentOutputs LambdaLayerOutputs) (LambdaLayerOutputs, error) {
 	if previous.LayerName != "" && previous.LayerName != next.LayerName {
@@ -127,53 +133,134 @@ func (o *genericOperations) Converge(ctx restate.ObjectContext, desired LambdaLa
 	_, err = drivers.RunAWS(ctx, func(rc restate.RunContext) (PermissionsSpec, error) {
 		return api.SyncLayerVersionPermissions(rc, desired.LayerName, observed.Version, desiredPerms)
 	}, classifyLayerMutation)
+	if err != nil && currentOutputs.Version != 0 && currentOutputs.LayerVersionArn != "" {
+		return currentOutputs, kernel.WithCommittedOutputs(currentOutputs, err)
+	}
 	return currentOutputs, err
 }
 
 func publishConfiguredLayer(ctx restate.ObjectContext, api LayerAPI, desired LambdaLayerSpec) (LambdaLayerOutputs, error) {
-	published, err := drivers.RunAWS(ctx, func(rc restate.RunContext) (LambdaLayerOutputs, error) {
-		return api.PublishLayerVersion(rc, desired)
-	}, classifyLayerMutation)
+	published, err := publishLayer(ctx, api, desired)
 	if err != nil {
 		return LambdaLayerOutputs{}, err
 	}
-	permissions := normalizePermissions(desiredPermissions(desired))
-	if !permissions.Public && len(permissions.AccountIds) == 0 {
-		return published, nil
+	if err := syncPublishedLayerPermissions(ctx, api, desired, published.Version); err != nil {
+		return published, err
 	}
-	_, err = drivers.RunAWS(ctx, func(rc restate.RunContext) (PermissionsSpec, error) {
-		return api.SyncLayerVersionPermissions(rc, desired.LayerName, published.Version, permissions)
-	}, classifyLayerMutation)
-	if err == nil {
-		return published, nil
-	}
-	if !restate.IsTerminalError(err) {
-		// Restate retries the same invocation. The successful publish is already
-		// journaled, so only permission synchronization executes again.
-		return LambdaLayerOutputs{}, err
-	}
-	rollbackErr := rollbackPublishedLayer(ctx, api, desired.LayerName, published.Version)
-	if rollbackErr == nil {
-		return LambdaLayerOutputs{}, err
-	}
-	// Wrap only the rollback error. If it is transient, Restate retries the
-	// journaled invocation; if terminal, the combined failure remains terminal.
-	return LambdaLayerOutputs{}, fmt.Errorf("sync permissions for published layer version %d failed (%s); rollback failed: %w", published.Version, err.Error(), rollbackErr)
+	return published, nil
 }
 
-func rollbackPublishedLayer(ctx restate.ObjectContext, api LayerAPI, layerName string, version int64) error {
-	_, err := drivers.RunAWS(ctx, func(rc restate.RunContext) (restate.Void, error) {
-		err := api.DeleteLayerVersion(rc, layerName, version)
-		if IsNotFound(err) {
-			return restate.Void{}, nil
+func publishLayer(ctx restate.ObjectContext, api LayerAPI, desired LambdaLayerSpec) (LambdaLayerOutputs, error) {
+	marker := newPublicationMarker(desired.ManagedKey, ctx.Request().ID)
+	publishSpec := desired
+	var err error
+	publishSpec.Description, err = descriptionWithPublicationMarker(desired.Description, marker)
+	if err != nil {
+		return LambdaLayerOutputs{}, restate.TerminalError(err, 400)
+	}
+	attempt, err := runLayerPublishOnce(ctx, api, desired.LayerName, marker, publishSpec)
+	if err != nil {
+		return LambdaLayerOutputs{}, err
+	}
+	if attempt.Failure == "" {
+		return attempt.Outputs, nil
+	}
+	if !attempt.Unknown {
+		return LambdaLayerOutputs{}, terminalLayerPublishFailure(attempt)
+	}
+	// A transport failure can happen after Lambda accepts the publish. Probe for
+	// this invocation's exact marker before declaring the outcome unknown; do
+	// not publish again under a new request or adopt an arbitrary latest version.
+	if recovered, found, discoverErr := findPublishedLayer(ctx, api, desired.LayerName, marker); discoverErr != nil {
+		return LambdaLayerOutputs{}, discoverErr
+	} else if found {
+		return recovered, nil
+	}
+	return LambdaLayerOutputs{}, restate.TerminalError(fmt.Errorf("lambda layer publish outcome is unknown: %s", attempt.Failure), 502)
+}
+
+func findPublishedLayer(ctx restate.ObjectContext, api LayerAPI, layerName string, marker publicationMarker) (LambdaLayerOutputs, bool, error) {
+	type result struct {
+		Outputs LambdaLayerOutputs `json:"outputs"`
+		Found   bool               `json:"found"`
+	}
+	found, err := drivers.RunAWS(ctx, func(rc restate.RunContext) (result, error) {
+		outputs, found, err := api.FindPublishedLayerVersion(rc, layerName, marker)
+		return result{Outputs: outputs, Found: found}, err
+	}, classifyLayerObserve)
+	return found.Outputs, found.Found, err
+}
+
+type layerPublishAttempt struct {
+	Outputs LambdaLayerOutputs `json:"outputs"`
+	Failure string             `json:"failure,omitempty"`
+	Code    string             `json:"code,omitempty"`
+	Unknown bool               `json:"unknown,omitempty"`
+}
+
+// runLayerPublishOnce discovers an already-published exact marker and, only if
+// none exists, journals one SDK publication attempt. Lambda has no idempotency
+// token, so errors are recorded as an outcome rather than returned from Run:
+// publishLayer can then inspect the exact durable marker before it decides
+// whether the outcome is known or terminally uncertain.
+func runLayerPublishOnce(ctx restate.ObjectContext, api LayerAPI, layerName string, marker publicationMarker, desired LambdaLayerSpec) (layerPublishAttempt, error) {
+	return restate.Run(ctx, func(rc restate.RunContext) (layerPublishAttempt, error) {
+		published, found, err := api.FindPublishedLayerVersion(rc, layerName, marker)
+		if err != nil {
+			return layerPublishAttempt{}, drivers.ClassifyAWS(err, classifyLayerObserve)
 		}
-		return restate.Void{}, err
+		if found {
+			return layerPublishAttempt{Outputs: published}, nil
+		}
+		published, err = api.PublishLayerVersion(rc, desired)
+		if err == nil {
+			return layerPublishAttempt{Outputs: published}, nil
+		}
+		classified := drivers.ClassifyAWS(err, classifyLayerMutation)
+		if restate.IsTerminalError(classified) {
+			code := restate.ErrorCode(classified)
+			known := code == 400 || code == 401 || code == 403 || code == 409
+			if known {
+				return layerPublishAttempt{Failure: err.Error(), Code: fmt.Sprintf("%d", code)}, nil
+			}
+			return layerPublishAttempt{Failure: err.Error(), Unknown: true}, nil
+		}
+		return layerPublishAttempt{Failure: err.Error(), Unknown: true}, nil
+	})
+}
+
+func terminalLayerPublishFailure(attempt layerPublishAttempt) error {
+	err := fmt.Errorf("lambda layer publish failed: %s", attempt.Failure)
+	switch attempt.Code {
+	case "400":
+		return restate.TerminalError(err, 400)
+	case "401":
+		return restate.TerminalError(err, 401)
+	case "403":
+		return restate.TerminalError(err, 403)
+	case "409":
+		return restate.TerminalError(err, 409)
+	default:
+		return restate.TerminalError(err, 502)
+	}
+}
+
+func syncPublishedLayerPermissions(ctx restate.ObjectContext, api LayerAPI, desired LambdaLayerSpec, version int64) error {
+	permissions := normalizePermissions(desiredPermissions(desired))
+	if !permissions.Public && len(permissions.AccountIds) == 0 {
+		return nil
+	}
+	_, err := drivers.RunAWS(ctx, func(rc restate.RunContext) (PermissionsSpec, error) {
+		return api.SyncLayerVersionPermissions(rc, desired.LayerName, version, permissions)
 	}, classifyLayerMutation)
 	return err
 }
 
 func publishedOrCurrent(published, current LambdaLayerOutputs, err error) (LambdaLayerOutputs, error) {
 	if err != nil {
+		if published.Version != 0 && published.LayerVersionArn != "" {
+			return published, kernel.WithCommittedOutputs(published, err)
+		}
 		return current, err
 	}
 	return published, nil
@@ -191,7 +278,7 @@ func (o *genericOperations) Delete(ctx restate.ObjectContext, desired LambdaLaye
 		return drivers.ClassifyCredentialError(err)
 	}
 	_, err = drivers.RunAWS(ctx, func(rc restate.RunContext) (restate.Void, error) {
-		versions, e := api.ListLayerVersions(rc, name)
+		versions, e := api.ListManagedLayerVersions(rc, name, newPublicationMarker(desired.ManagedKey, "").owner)
 		if IsNotFound(e) {
 			return restate.Void{}, nil
 		}

@@ -22,12 +22,17 @@ import (
 type LayerAPI interface {
 	// PublishLayerVersion publishes a new immutable layer version.
 	PublishLayerVersion(ctx context.Context, spec LambdaLayerSpec) (LambdaLayerOutputs, error)
+	// FindPublishedLayerVersion finds the exact version created by one Praxis
+	// publication attempt. It never substitutes the latest version.
+	FindPublishedLayerVersion(ctx context.Context, layerName string, marker publicationMarker) (LambdaLayerOutputs, bool, error)
 	// GetLatestLayerVersion returns the highest-numbered version with permissions.
 	GetLatestLayerVersion(ctx context.Context, layerName string) (ObservedState, error)
 	// DeleteLayerVersion removes a single layer version.
 	DeleteLayerVersion(ctx context.Context, layerName string, version int64) error
 	// ListLayerVersions returns all version numbers sorted descending.
 	ListLayerVersions(ctx context.Context, layerName string) ([]int64, error)
+	// ListManagedLayerVersions returns only versions owned by this Praxis object.
+	ListManagedLayerVersions(ctx context.Context, layerName, ownerMarker string) ([]int64, error)
 	// SyncLayerVersionPermissions converges cross-account and public access permissions.
 	SyncLayerVersionPermissions(ctx context.Context, layerName string, version int64, desired PermissionsSpec) (PermissionsSpec, error)
 }
@@ -69,7 +74,12 @@ func (r *realLayerAPI) PublishLayerVersion(ctx context.Context, spec LambdaLayer
 	if spec.LicenseInfo != "" {
 		input.LicenseInfo = aws.String(spec.LicenseInfo)
 	}
-	out, err := r.client.PublishLayerVersion(ctx, input)
+	// Lambda PublishLayerVersion has no idempotency token. One SDK attempt lets
+	// the driver inspect the exact durable marker after an ambiguous response
+	// instead of letting the SDK silently send a second publication request.
+	out, err := r.client.PublishLayerVersion(ctx, input, func(options *lambdasdk.Options) {
+		options.RetryMaxAttempts = 1
+	})
 	if err != nil {
 		return LambdaLayerOutputs{}, err
 	}
@@ -94,31 +104,26 @@ func (r *realLayerAPI) GetLatestLayerVersion(ctx context.Context, layerName stri
 	if len(versions) == 0 {
 		return ObservedState{}, awserr.NotFound(fmt.Sprintf("layer %s not found", layerName))
 	}
-	if err := r.limiter.Wait(ctx); err != nil {
-		return ObservedState{}, err
-	}
-	out, err := r.client.GetLayerVersion(ctx, &lambdasdk.GetLayerVersionInput{LayerName: aws.String(layerName), VersionNumber: aws.Int64(versions[0])})
+	return r.getLayerVersion(ctx, layerName, versions[0])
+}
+
+func (r *realLayerAPI) FindPublishedLayerVersion(ctx context.Context, layerName string, marker publicationMarker) (LambdaLayerOutputs, bool, error) {
+	items, err := r.listLayerVersionItems(ctx, layerName)
 	if err != nil {
-		return ObservedState{}, err
+		return LambdaLayerOutputs{}, false, err
 	}
-	permissions, err := r.getLayerVersionPermissions(ctx, layerName, versions[0])
-	if err != nil {
-		return ObservedState{}, err
+	for _, item := range items {
+		_, found, marked := splitPublicationMarker(aws.ToString(item.Description))
+		if !marked || found != marker {
+			continue
+		}
+		outputs, err := r.getLayerVersionOutputs(ctx, layerName, item.Version)
+		if err != nil {
+			return LambdaLayerOutputs{}, false, err
+		}
+		return outputs, true, nil
 	}
-	return ObservedState{
-		LayerArn:                aws.ToString(out.LayerArn),
-		LayerVersionArn:         aws.ToString(out.LayerVersionArn),
-		LayerName:               layerName,
-		Version:                 out.Version,
-		Description:             aws.ToString(out.Description),
-		CompatibleRuntimes:      fromLayerRuntimes(out.CompatibleRuntimes),
-		CompatibleArchitectures: fromArchitectures(out.CompatibleArchitectures),
-		LicenseInfo:             aws.ToString(out.LicenseInfo),
-		CodeSize:                out.Content.CodeSize,
-		CodeSha256:              aws.ToString(out.Content.CodeSha256),
-		CreatedDate:             aws.ToString(out.CreatedDate),
-		Permissions:             permissions,
-	}, nil
+	return LambdaLayerOutputs{}, false, nil
 }
 
 // DeleteLayerVersion removes a single version of the layer.
@@ -132,15 +137,12 @@ func (r *realLayerAPI) DeleteLayerVersion(ctx context.Context, layerName string,
 
 // ListLayerVersions returns all version numbers sorted descending (newest first).
 func (r *realLayerAPI) ListLayerVersions(ctx context.Context, layerName string) ([]int64, error) {
-	if err := r.limiter.Wait(ctx); err != nil {
-		return nil, err
-	}
-	out, err := r.client.ListLayerVersions(ctx, &lambdasdk.ListLayerVersionsInput{LayerName: aws.String(layerName)})
+	items, err := r.listLayerVersionItems(ctx, layerName)
 	if err != nil {
 		return nil, err
 	}
-	versions := make([]int64, 0, len(out.LayerVersions))
-	for _, version := range out.LayerVersions {
+	versions := make([]int64, 0, len(items))
+	for _, version := range items {
 		versions = append(versions, version.Version)
 	}
 	slices.SortFunc(versions, func(a, b int64) int {
@@ -154,6 +156,104 @@ func (r *realLayerAPI) ListLayerVersions(ctx context.Context, layerName string) 
 		}
 	})
 	return versions, nil
+}
+
+func (r *realLayerAPI) ListManagedLayerVersions(ctx context.Context, layerName, ownerMarker string) ([]int64, error) {
+	items, err := r.listLayerVersionItems(ctx, layerName)
+	if err != nil {
+		return nil, err
+	}
+	versions := make([]int64, 0, len(items))
+	for _, item := range items {
+		_, marker, marked := splitPublicationMarker(aws.ToString(item.Description))
+		if marked && marker.owner == ownerMarker {
+			versions = append(versions, item.Version)
+		}
+	}
+	slices.SortFunc(versions, func(a, b int64) int {
+		switch {
+		case a > b:
+			return -1
+		case a < b:
+			return 1
+		default:
+			return 0
+		}
+	})
+	return versions, nil
+}
+
+func (r *realLayerAPI) listLayerVersionItems(ctx context.Context, layerName string) ([]lambdatypes.LayerVersionsListItem, error) {
+	var items []lambdatypes.LayerVersionsListItem
+	var marker *string
+	for {
+		if err := r.limiter.Wait(ctx); err != nil {
+			return nil, err
+		}
+		out, err := r.client.ListLayerVersions(ctx, &lambdasdk.ListLayerVersionsInput{
+			LayerName: aws.String(layerName),
+			Marker:    marker,
+		})
+		if err != nil {
+			return nil, err
+		}
+		items = append(items, out.LayerVersions...)
+		if aws.ToString(out.NextMarker) == "" {
+			return items, nil
+		}
+		marker = out.NextMarker
+	}
+}
+
+func (r *realLayerAPI) getLayerVersion(ctx context.Context, layerName string, version int64) (ObservedState, error) {
+	if err := r.limiter.Wait(ctx); err != nil {
+		return ObservedState{}, err
+	}
+	out, err := r.client.GetLayerVersion(ctx, &lambdasdk.GetLayerVersionInput{LayerName: aws.String(layerName), VersionNumber: aws.Int64(version)})
+	if err != nil {
+		return ObservedState{}, err
+	}
+	permissions, err := r.getLayerVersionPermissions(ctx, layerName, version)
+	if err != nil {
+		return ObservedState{}, err
+	}
+	description, _, _ := splitPublicationMarker(aws.ToString(out.Description))
+	return ObservedState{
+		LayerArn:                aws.ToString(out.LayerArn),
+		LayerVersionArn:         aws.ToString(out.LayerVersionArn),
+		LayerName:               layerName,
+		Version:                 out.Version,
+		Description:             description,
+		CompatibleRuntimes:      fromLayerRuntimes(out.CompatibleRuntimes),
+		CompatibleArchitectures: fromArchitectures(out.CompatibleArchitectures),
+		LicenseInfo:             aws.ToString(out.LicenseInfo),
+		CodeSize:                out.Content.CodeSize,
+		CodeSha256:              aws.ToString(out.Content.CodeSha256),
+		CreatedDate:             aws.ToString(out.CreatedDate),
+		Permissions:             permissions,
+	}, nil
+}
+
+// getLayerVersionOutputs deliberately avoids GetLayerVersionPolicy. Exact
+// publication recovery only needs immutable version metadata; a policy read
+// may be denied even though the confirmed version is safe to retain.
+func (r *realLayerAPI) getLayerVersionOutputs(ctx context.Context, layerName string, version int64) (LambdaLayerOutputs, error) {
+	if err := r.limiter.Wait(ctx); err != nil {
+		return LambdaLayerOutputs{}, err
+	}
+	out, err := r.client.GetLayerVersion(ctx, &lambdasdk.GetLayerVersionInput{LayerName: aws.String(layerName), VersionNumber: aws.Int64(version)})
+	if err != nil {
+		return LambdaLayerOutputs{}, err
+	}
+	return LambdaLayerOutputs{
+		LayerArn:        aws.ToString(out.LayerArn),
+		LayerVersionArn: aws.ToString(out.LayerVersionArn),
+		LayerName:       layerName,
+		Version:         out.Version,
+		CodeSize:        out.Content.CodeSize,
+		CodeSha256:      aws.ToString(out.Content.CodeSha256),
+		CreatedDate:     aws.ToString(out.CreatedDate),
+	}, nil
 }
 
 // SyncLayerVersionPermissions converges the layer's resource-based policy.

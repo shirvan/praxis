@@ -1,6 +1,7 @@
 package lambdalayer
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -22,4 +23,25 @@ func TestOutputsFromObserved(t *testing.T) {
 func TestValidateProvisionSpec(t *testing.T) {
 	spec := applyDefaults(LambdaLayerSpec{Region: "us-east-1", LayerName: "deps", Code: CodeSpec{ZipFile: "Zm9v"}})
 	require.NoError(t, validateProvisionSpec(spec))
+}
+
+func TestPublicationMarkerIsHiddenFromObservedDescription(t *testing.T) {
+	marker := newPublicationMarker("us-east-1~deps", "invocation-1")
+	description, err := descriptionWithPublicationMarker("runtime dependencies", marker)
+	require.NoError(t, err)
+	userDescription, found, marked := splitPublicationMarker(description)
+	assert.True(t, marked)
+	assert.Equal(t, "runtime dependencies", userDescription)
+	assert.Equal(t, marker, found)
+
+	_, _, marked = splitPublicationMarker("user text\n[praxis:owner=not-a-hash;publication=also-not-a-hash]")
+	assert.False(t, marked)
+}
+
+func TestValidateProvisionSpecReservesDescriptionSpaceForPublicationMarker(t *testing.T) {
+	assert.Equal(t, 99, maxUserLayerDescriptionLength())
+	spec := LambdaLayerSpec{Region: "us-east-1", LayerName: "deps", Description: strings.Repeat("x", maxUserLayerDescriptionLength()+1), Code: CodeSpec{ZipFile: "Zm9v"}}
+	err := validateProvisionSpec(spec)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "reserved for Praxis publication tracking")
 }

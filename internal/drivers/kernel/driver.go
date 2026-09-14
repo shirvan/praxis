@@ -35,8 +35,15 @@ func selectProvisionResponse[O any](committed O, createOnly *O) O {
 
 func (d *Driver[S, O, Obs]) persistObservedIdentity(ctx restate.ObjectContext, state *State[S, O, Obs], desired S, observed Obs, seed O) {
 	state.Observed = observed
-	state.Outputs = d.descriptor.OutputsFromObserved(observed, seed)
-	if d.descriptor.OwnershipFromObserved != nil && d.descriptor.OwnershipFromObserved(desired, observed, state.Outputs) {
+	observedOutputs := d.descriptor.OutputsFromObserved(observed, seed)
+	// An already-managed object must not silently replace its committed
+	// provider identity with an arbitrary newer observation. Keep Outputs until
+	// a successful Converge confirms a replacement; initial creation/import
+	// recovery still seeds identity from a verified observation.
+	if !state.Managed {
+		state.Outputs = observedOutputs
+	}
+	if d.descriptor.OwnershipFromObserved != nil && d.descriptor.OwnershipFromObserved(desired, observed, observedOutputs) {
 		state.Managed = true
 	}
 	restate.Set(ctx, drivers.StateKey, *state)
@@ -80,11 +87,34 @@ func (d *Driver[S, O, Obs]) correctionFailure(
 	if !restate.IsTerminalError(err) {
 		return result, err
 	}
+	if persistCommittedConvergeOutputs(state, err, now) {
+		restate.Set(ctx, drivers.StateKey, *state)
+		d.scheduleReconcile(ctx, state)
+		result.Conditions = state.Conditions
+		return result, nil
+	}
 	markError(state, err, types.ReasonProvisionFailed, now)
 	restate.Set(ctx, drivers.StateKey, *state)
 	d.scheduleReconcile(ctx, state)
 	result.Conditions = state.Conditions
 	return result, nil
+}
+
+// persistCommittedConvergeOutputs keeps a confirmed provider identity when a
+// later Converge step failed. The object remains visibly unhealthy, but a
+// later reconciliation may resume from these outputs rather than creating a
+// second provider resource.
+func persistCommittedConvergeOutputs[S, O, Obs any](state *State[S, O, Obs], err error, now time.Time) bool {
+	outputs, ok := committedOutputsFromError[O](err)
+	if !ok {
+		return false
+	}
+	state.Outputs = outputs
+	state.Managed = true
+	markError(state, err, types.ReasonProvisionFailed, now)
+	state.PartialCorrection = true
+	setCondition(state, types.ConditionHealthy, types.ConditionUnknown, types.ReasonRetrying, err.Error(), now)
+	return true
 }
 
 func restoreDesiredOnProvisionConflict[S, O, Obs any](state *State[S, O, Obs], previousDesired S, previousReconcile types.ReconcileMode, previousIgnoreChanges []string, hasPreviousDesired bool, err error) {
@@ -150,6 +180,14 @@ func (d *Driver[S, O, Obs]) Provision(ctx restate.ObjectContext, request types.P
 		}
 		restate.Set(ctx, drivers.StateKey, state)
 		if createErr != nil {
+			if created.Created {
+				markError(&state, createErr, types.ReasonProvisionFailed, now)
+				state.PartialCorrection = true
+				setCondition(&state, types.ConditionHealthy, types.ConditionUnknown, types.ReasonRetrying, createErr.Error(), now)
+				restate.Set(ctx, drivers.StateKey, state)
+				d.scheduleReconcile(ctx, &state)
+				return zero, createErr
+			}
 			markError(&state, createErr, types.ReasonProvisionFailed, now)
 			restate.Set(ctx, drivers.StateKey, state)
 			return zero, createErr
@@ -191,6 +229,11 @@ func (d *Driver[S, O, Obs]) Provision(ctx restate.ObjectContext, request types.P
 					state.Desired = correctionDesired
 					seed = committed
 					observation, err = d.descriptor.Operations.Observe(ctx, desired, seed)
+				} else if _, committed := committedOutputsFromError[O](err); committed {
+					// The provider accepted the effective correction inputs. Keep
+					// ignored write-only fields anchored to those values while the
+					// remaining convergence step is retried.
+					state.Desired = correctionDesired
 				} else {
 					// A failed previous/current comparison rejects the new contract.
 					// Keep GetInputs anchored to the last accepted generation instead
@@ -202,6 +245,11 @@ func (d *Driver[S, O, Obs]) Provision(ctx restate.ObjectContext, request types.P
 		}
 	}
 	if err != nil {
+		if persistCommittedConvergeOutputs(&state, err, now) {
+			restate.Set(ctx, drivers.StateKey, state)
+			d.scheduleReconcile(ctx, &state)
+			return zero, err
+		}
 		markError(&state, err, types.ReasonProvisionFailed, now)
 		restate.Set(ctx, drivers.StateKey, state)
 		return zero, err
@@ -241,6 +289,11 @@ func (d *Driver[S, O, Obs]) Provision(ctx restate.ObjectContext, request types.P
 			observation, err = d.descriptor.Operations.Observe(ctx, desired, seed)
 		}
 		if err != nil {
+			if persistCommittedConvergeOutputs(&state, err, now) {
+				restate.Set(ctx, drivers.StateKey, state)
+				d.scheduleReconcile(ctx, &state)
+				return zero, err
+			}
 			restoreDesiredOnProvisionConflict(&state, previousDesired, previousReconcile, previousIgnoreChanges, hasPreviousDesired, err)
 			markError(&state, err, types.ReasonProvisionFailed, now)
 			restate.Set(ctx, drivers.StateKey, state)
@@ -289,6 +342,11 @@ func (d *Driver[S, O, Obs]) Provision(ctx restate.ObjectContext, request types.P
 		}
 	}
 	if err != nil {
+		if persistCommittedConvergeOutputs(&state, err, now) {
+			restate.Set(ctx, drivers.StateKey, state)
+			d.scheduleReconcile(ctx, &state)
+			return zero, err
+		}
 		restoreDesiredOnProvisionConflict(&state, previousDesired, previousReconcile, previousIgnoreChanges, hasPreviousDesired, err)
 		markError(&state, err, types.ReasonProvisionFailed, now)
 		restate.Set(ctx, drivers.StateKey, state)
@@ -371,6 +429,7 @@ func (d *Driver[S, O, Obs]) Import(ctx restate.ObjectContext, ref types.ImportRe
 	}
 	state.IgnoreChanges = nil
 	state.Error = ""
+	state.PartialCorrection = false
 	state.Generation++
 	setCondition(&state, types.ConditionReady, types.ConditionFalse, types.ReasonDispatched, "import in progress", now)
 	restate.Set(ctx, drivers.StateKey, state)
@@ -538,6 +597,7 @@ func (d *Driver[S, O, Obs]) Reconcile(ctx restate.ObjectContext, request types.R
 
 	state.Observed = observation.Value
 	observedOutputs := d.descriptor.OutputsFromObserved(observation.Value, state.Outputs)
+	canCorrect := state.Status != types.StatusError || state.PartialCorrection
 	readiness, readinessErr := d.readiness(observation.Value)
 	if readinessErr != nil {
 		setCondition(&state, types.ConditionHealthy, types.ConditionUnknown, types.ReasonRetrying, readinessErr.Error(), now)
@@ -546,7 +606,7 @@ func (d *Driver[S, O, Obs]) Reconcile(ctx restate.ObjectContext, request types.R
 		return types.ReconcileResult{Error: readinessErr.Error(), Conditions: state.Conditions}, nil
 	}
 	correctingPending := false
-	if state.Status != types.StatusError && readiness.Phase == ReadinessFailed {
+	if canCorrect && readiness.Phase == ReadinessFailed {
 		state.Outputs = observedOutputs
 		readinessErr = d.readinessFailure(readiness)
 		markError(&state, readinessErr, types.ReasonProvisionFailed, now)
@@ -555,7 +615,7 @@ func (d *Driver[S, O, Obs]) Reconcile(ctx restate.ObjectContext, request types.R
 		d.scheduleReconcile(ctx, &state)
 		return types.ReconcileResult{Error: readinessErr.Error(), Conditions: state.Conditions}, nil
 	}
-	if state.Status != types.StatusError && readiness.Phase == ReadinessPending &&
+	if canCorrect && readiness.Phase == ReadinessPending &&
 		state.Mode == types.ModeManaged && state.Reconcile == types.ReconcileModeAuto && d.descriptor.Capabilities.ConvergeWhilePending {
 		correctingPending = true
 		correctionDesired, _, correctionErr := correctionSpec(d.descriptor, state.Desired, observation.Value, state.IgnoreChanges)
@@ -585,7 +645,7 @@ func (d *Driver[S, O, Obs]) Reconcile(ctx restate.ObjectContext, request types.R
 			return d.correctionFailure(ctx, &state, readinessErr, now, types.ReconcileResult{Correcting: true})
 		}
 	}
-	if state.Status != types.StatusError && readiness.Phase == ReadinessPending {
+	if canCorrect && readiness.Phase == ReadinessPending {
 		state.Outputs = observedOutputs
 		markAwaitingReadiness(&state, readiness.Message, now)
 		setCondition(&state, types.ConditionHealthy, types.ConditionTrue, types.ReasonSucceeded, "provider resource is reachable", now)
@@ -610,14 +670,17 @@ func (d *Driver[S, O, Obs]) Reconcile(ctx restate.ObjectContext, request types.R
 		setCondition(&state, types.ConditionDriftFree, types.ConditionTrue, types.ReasonSucceeded, "provider state matches desired state", now)
 	}
 
-	// Error state reconciliation remains visibility-only. Provision is the
-	// explicit recovery operation and is the only path back to active writes.
-	if state.Status == types.StatusError || !drift || state.Mode == types.ModeObserved || state.Reconcile == types.ReconcileModeObserve {
+	// Error state reconciliation remains visibility-only unless a prior
+	// Converge committed provider outputs and explicitly set PartialCorrection.
+	if (state.Status == types.StatusError && !state.PartialCorrection) || !drift || state.Mode == types.ModeObserved || state.Reconcile == types.ReconcileModeObserve {
 		// Outputs represent the last provider identity Praxis successfully
 		// committed. Preserve them while drift is merely being reported so a
 		// later visibility-only pass cannot silently adopt the external identity.
 		if !drift {
 			state.Outputs = observedOutputs
+			if state.PartialCorrection {
+				markReady(&state, now)
+			}
 		}
 		if drift {
 			drivers.ReportDriftEvent(ctx, d.ServiceName(), eventing.DriftEventDetected, "")
@@ -646,6 +709,23 @@ func (d *Driver[S, O, Obs]) Reconcile(ctx restate.ObjectContext, request types.R
 	}
 	if correctedReadiness.Phase == ReadinessFailed {
 		return d.correctionFailure(ctx, &state, d.readinessFailure(correctedReadiness), now, types.ReconcileResult{Drift: true, Correcting: true})
+	}
+	_, remainingDrift, remainingErr := correctionSpec(d.descriptor, state.Desired, corrected.Value, state.IgnoreChanges)
+	if remainingErr != nil {
+		setCondition(&state, types.ConditionHealthy, types.ConditionUnknown, types.ReasonRetrying, remainingErr.Error(), now)
+		restate.Set(ctx, drivers.StateKey, state)
+		d.scheduleReconcile(ctx, &state)
+		return types.ReconcileResult{Drift: true, Correcting: true, Error: remainingErr.Error(), Conditions: state.Conditions}, nil
+	}
+	if remainingDrift {
+		setCondition(&state, types.ConditionHealthy, types.ConditionUnknown, types.ReasonRetrying, "provider has not yet reflected the correction", now)
+		setCondition(&state, types.ConditionDriftFree, types.ConditionFalse, types.ReasonDriftDetected, "provider state still differs from desired state after correction", now)
+		restate.Set(ctx, drivers.StateKey, state)
+		d.scheduleReconcile(ctx, &state)
+		return types.ReconcileResult{Drift: true, Correcting: true, Error: state.Error, Conditions: state.Conditions}, nil
+	}
+	if state.PartialCorrection {
+		markReady(&state, now)
 	}
 	setCondition(&state, types.ConditionDriftFree, types.ConditionTrue, types.ReasonDriftCorrected, "provider drift was corrected", now)
 	if correctedReadiness.Phase == ReadinessPending {

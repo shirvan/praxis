@@ -1,10 +1,79 @@
 package lambdalayer
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"slices"
 	"strings"
+	"unicode/utf8"
 )
+
+const (
+	layerDescriptionLimit = 256
+	markerPrefix          = "\n[praxis:owner="
+	markerSeparator       = ";publication="
+	markerSuffix          = "]"
+)
+
+// publicationMarker is recorded in the Lambda version description because
+// PublishLayerVersion has no idempotency token or per-version tags. The owner
+// marker scopes deletion to this Praxis object; the publication marker scopes
+// ambiguous response recovery to a single Restate invocation.
+type publicationMarker struct {
+	owner       string
+	publication string
+}
+
+func newPublicationMarker(managedKey, invocationID string) publicationMarker {
+	return publicationMarker{
+		owner:       layerMarkerHash(managedKey),
+		publication: layerMarkerHash(managedKey + "\x00" + invocationID),
+	}
+}
+
+func layerMarkerHash(value string) string {
+	sum := sha256.Sum256([]byte(value))
+	return hex.EncodeToString(sum[:])
+}
+
+func (m publicationMarker) suffix() string {
+	return markerPrefix + m.owner + markerSeparator + m.publication + markerSuffix
+}
+
+func maxUserLayerDescriptionLength() int {
+	return layerDescriptionLimit - utf8.RuneCountInString(newPublicationMarker("", "").suffix())
+}
+
+func descriptionWithPublicationMarker(description string, marker publicationMarker) (string, error) {
+	if utf8.RuneCountInString(description) > maxUserLayerDescriptionLength() {
+		return "", fmt.Errorf("description exceeds %d characters reserved for Praxis publication tracking", maxUserLayerDescriptionLength())
+	}
+	return description + marker.suffix(), nil
+}
+
+// splitPublicationMarker removes only a well-formed internal suffix. The
+// reserved format is not part of the user's Lambda layer description.
+func splitPublicationMarker(description string) (string, publicationMarker, bool) {
+	start := strings.LastIndex(description, markerPrefix)
+	if start < 0 || !strings.HasSuffix(description, markerSuffix) {
+		return description, publicationMarker{}, false
+	}
+	body := strings.TrimSuffix(strings.TrimPrefix(description[start:], markerPrefix), markerSuffix)
+	owner, publication, ok := strings.Cut(body, markerSeparator)
+	if !ok || !validMarkerHash(owner) || !validMarkerHash(publication) {
+		return description, publicationMarker{}, false
+	}
+	return description[:start], publicationMarker{owner: owner, publication: publication}, true
+}
+
+func validMarkerHash(value string) bool {
+	if len(value) != sha256.Size*2 {
+		return false
+	}
+	_, err := hex.DecodeString(value)
+	return err == nil
+}
 
 func applyDefaults(s LambdaLayerSpec) LambdaLayerSpec {
 	if s.Permissions == nil {
@@ -33,6 +102,9 @@ func validateProvisionSpec(s LambdaLayerSpec) error {
 	}
 	if strings.TrimSpace(s.LayerName) == "" {
 		return fmt.Errorf("layerName is required")
+	}
+	if utf8.RuneCountInString(s.Description) > maxUserLayerDescriptionLength() {
+		return fmt.Errorf("description exceeds %d characters reserved for Praxis publication tracking", maxUserLayerDescriptionLength())
 	}
 	return validateCode(s.Code)
 }

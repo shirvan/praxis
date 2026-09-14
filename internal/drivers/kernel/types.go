@@ -7,6 +7,7 @@
 package kernel
 
 import (
+	"errors"
 	"fmt"
 
 	restate "github.com/restatedev/sdk-go"
@@ -32,11 +33,15 @@ type State[S, O, Obs any] struct {
 	// Managed records that this object has durable evidence it owns the provider
 	// resource. A failed first Provision must not turn a requested identity into
 	// authority to delete an existing resource.
-	Managed             bool              `json:"managed"`
-	LastReconcile       string            `json:"lastReconcile,omitempty"`
-	ReconcileScheduled  bool              `json:"reconcileScheduled"`
-	ReconcileInvocation string            `json:"reconcileInvocation,omitempty"`
-	Conditions          []types.Condition `json:"conditions,omitempty"`
+	Managed             bool   `json:"managed"`
+	LastReconcile       string `json:"lastReconcile,omitempty"`
+	ReconcileScheduled  bool   `json:"reconcileScheduled"`
+	ReconcileInvocation string `json:"reconcileInvocation,omitempty"`
+	// PartialCorrection records that a provider mutation committed but a later
+	// convergence step failed. It permits a future reconciliation to resume
+	// from Outputs while the resource honestly remains in Error status.
+	PartialCorrection bool              `json:"partialCorrection,omitempty"`
+	Conditions        []types.Condition `json:"conditions,omitempty"`
 }
 
 // Observation is the resource-independent result of a provider read.
@@ -82,6 +87,43 @@ type Operations[S, O, Obs any] interface {
 // returned outputs follow the same commit-and-confirm contract as Converge.
 type ProvisionChangeOperations[S, O, Obs any] interface {
 	ConvergeProvisionChange(ctx restate.ObjectContext, previousDesired, nextDesired S, observed Obs, currentOutputs O) (O, error)
+}
+
+// CommittedOutputsError is an optional Converge error contract for a mutation
+// whose provider identity was confirmed before a later step failed. The kernel
+// persists those outputs while returning the error, so a future reconciliation
+// resumes from the committed resource instead of recreating it.
+type CommittedOutputsError[O any] interface {
+	error
+	CommittedOutputs() O
+}
+
+type committedOutputsError[O any] struct {
+	outputs O
+	err     error
+}
+
+func (e committedOutputsError[O]) Error() string       { return e.err.Error() }
+func (e committedOutputsError[O]) Unwrap() error       { return e.err }
+func (e committedOutputsError[O]) CommittedOutputs() O { return e.outputs }
+
+// WithCommittedOutputs annotates an error with outputs that are safe to
+// persist because the provider mutation has already committed. It is for
+// typed Converge operations only; Create uses CreateResult.Created instead.
+func WithCommittedOutputs[O any](outputs O, err error) error {
+	if err == nil {
+		return nil
+	}
+	return committedOutputsError[O]{outputs: outputs, err: err}
+}
+
+func committedOutputsFromError[O any](err error) (O, bool) {
+	var zero O
+	var committed CommittedOutputsError[O]
+	if !errors.As(err, &committed) {
+		return zero, false
+	}
+	return committed.CommittedOutputs(), true
 }
 
 // ReadinessPhase is the provider-independent lifecycle result for an observed

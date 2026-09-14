@@ -68,6 +68,7 @@ func markProvisioning[S, O, Obs any](state *State[S, O, Obs], desired S, lifecyc
 	state.Reconcile = lifecycle.Reconcile
 	state.IgnoreChanges = append([]string(nil), lifecycle.IgnoreChanges...)
 	state.Error = ""
+	state.PartialCorrection = false
 	state.Generation++
 	setCondition(state, types.ConditionReady, types.ConditionFalse, types.ReasonDispatched, "provisioning in progress", now)
 }
@@ -75,6 +76,7 @@ func markProvisioning[S, O, Obs any](state *State[S, O, Obs], desired S, lifecyc
 func markReady[S, O, Obs any](state *State[S, O, Obs], now time.Time) {
 	state.Status = types.StatusReady
 	state.Error = ""
+	state.PartialCorrection = false
 	setCondition(state, types.ConditionReady, types.ConditionTrue, types.ReasonSucceeded, "resource is ready", now)
 	setCondition(state, types.ConditionProvisioned, types.ConditionTrue, types.ReasonSucceeded, "resource is provisioned", now)
 }
@@ -85,6 +87,7 @@ func markAwaitingReadiness[S, O, Obs any](state *State[S, O, Obs], message strin
 	}
 	state.Status = types.StatusPending
 	state.Error = ""
+	state.PartialCorrection = false
 	setCondition(state, types.ConditionProvisioned, types.ConditionTrue, types.ReasonSucceeded, "provider resource is provisioned", now)
 	setCondition(state, types.ConditionReady, types.ConditionFalse, types.ReasonRetrying, message, now)
 }
@@ -92,6 +95,7 @@ func markAwaitingReadiness[S, O, Obs any](state *State[S, O, Obs], message strin
 func markError[S, O, Obs any](state *State[S, O, Obs], err error, reason string, now time.Time) {
 	state.Status = types.StatusError
 	state.Error = err.Error()
+	state.PartialCorrection = false
 	setCondition(state, types.ConditionReady, types.ConditionFalse, reason, err.Error(), now)
 }
 
