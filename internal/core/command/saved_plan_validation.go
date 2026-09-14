@@ -3,17 +3,13 @@ package command
 import (
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"fmt"
-	"reflect"
-	"sort"
 	"strings"
 	"time"
 
 	restate "github.com/restatedev/sdk-go"
 
 	"github.com/shirvan/praxis/internal/core/orchestrator"
-	"github.com/shirvan/praxis/internal/core/provider"
 	"github.com/shirvan/praxis/internal/core/registry"
 	"github.com/shirvan/praxis/pkg/types"
 )
@@ -65,22 +61,13 @@ func (s *PraxisCommandService) validateSavedPlan(ctx restate.Context, saved type
 		CreatedAt:    saved.CreatedAt,
 		TemplatePath: saved.Plan.TemplatePath,
 	}
-	if err := orchestrator.ValidateDeploymentPlan(saved.Plan.DeploymentKey, plan); err != nil {
-		return restate.TerminalError(fmt.Errorf("invalid saved plan: %w", err), 400)
-	}
 	if err := validateSavedTargets(saved.Plan.Targets, plan.Resources); err != nil {
 		return restate.TerminalError(err, 400)
 	}
-	if err := s.validateSavedPlanAccounts(ctx, saved.Plan); err != nil {
+	if err := s.validateExecutionPlanContract(ctx, plan); err != nil {
 		return err
-	}
-	if err := s.validateSavedPlanProviders(saved.Plan.Resources); err != nil {
-		return restate.TerminalError(err, 400)
 	}
 	if err := s.validateSavedPlanSource(ctx, saved); err != nil {
-		return err
-	}
-	if err := s.validateSavedPlanPolicies(ctx, saved.Plan); err != nil {
 		return err
 	}
 	return nil
@@ -112,62 +99,6 @@ func validateSavedTargets(targets []string, resources []orchestrator.PlanResourc
 	return nil
 }
 
-func (s *PraxisCommandService) validateSavedPlanAccounts(ctx restate.Context, plan types.ExecutionPlan) error {
-	expected := map[string]string{plan.Account: plan.AccountID}
-	for i := range plan.Resources {
-		resource := &plan.Resources[i]
-		if current, exists := expected[resource.Account]; exists && current != resource.AccountID {
-			return restate.TerminalError(fmt.Errorf(
-				"saved plan assigns conflicting account IDs to alias %q", resource.Account,
-			), 400)
-		}
-		expected[resource.Account] = resource.AccountID
-	}
-	aliases := make([]string, 0, len(expected))
-	for alias := range expected {
-		aliases = append(aliases, alias)
-	}
-	sort.Strings(aliases)
-	for _, alias := range aliases {
-		identity, err := s.auth.GetAccountIdentity(ctx, alias)
-		if err != nil {
-			return err
-		}
-		if identity.AccountID != expected[alias] {
-			return restate.TerminalError(fmt.Errorf(
-				"saved plan account alias %q resolved to AWS account %s, expected %s; regenerate the plan",
-				alias, identity.AccountID, expected[alias],
-			), 409)
-		}
-	}
-	return nil
-}
-
-func (s *PraxisCommandService) validateSavedPlanProviders(resources []types.ExecutionPlanResource) error {
-	for i := range resources {
-		resource := &resources[i]
-		adapter, err := s.providers.Get(resource.Kind)
-		if err != nil {
-			return fmt.Errorf("resource %q: %w", resource.Name, err)
-		}
-		if resource.DriverService != adapter.ServiceName() {
-			return fmt.Errorf("resource %q driver service does not match the registered provider", resource.Name)
-		}
-		providerKey, err := adapter.BuildKey(resource.Spec)
-		if err != nil {
-			return fmt.Errorf("resource %q: build canonical key: %w", resource.Name, err)
-		}
-		scopedKey, err := provider.ScopeKey(resource.AccountID, providerKey)
-		if err != nil {
-			return fmt.Errorf("resource %q: scope canonical key: %w", resource.Name, err)
-		}
-		if scopedKey != resource.Key {
-			return fmt.Errorf("resource %q canonical key does not match its signed spec", resource.Name)
-		}
-	}
-	return nil
-}
-
 func (s *PraxisCommandService) validateSavedPlanSource(ctx restate.Context, saved types.SavedPlan) error {
 	name, registered := strings.CutPrefix(saved.Plan.TemplatePath, "registry://")
 	if !registered {
@@ -187,51 +118,4 @@ func (s *PraxisCommandService) validateSavedPlanSource(ctx restate.Context, save
 		), 409)
 	}
 	return nil
-}
-
-func (s *PraxisCommandService) validateSavedPlanPolicies(ctx restate.Context, plan types.ExecutionPlan) error {
-	var ref *types.TemplateRef
-	if name, ok := strings.CutPrefix(plan.TemplatePath, "registry://"); ok {
-		ref = &types.TemplateRef{Name: strings.TrimSpace(name)}
-	}
-	policies, err := s.loadAllPolicies(ctx, ref)
-	if err != nil {
-		return err
-	}
-	resources := make(map[string]json.RawMessage, len(plan.Resources))
-	for i := range plan.Resources {
-		resources[plan.Resources[i].Name] = plan.Resources[i].Spec
-	}
-	document, err := json.Marshal(struct {
-		Variables map[string]any             `json:"variables,omitempty"`
-		Resources map[string]json.RawMessage `json:"resources"`
-	}{Variables: plan.Variables, Resources: resources})
-	if err != nil {
-		return restate.TerminalError(fmt.Errorf("encode saved plan for policy validation: %w", err), 400)
-	}
-	evaluated, err := s.engine.EvaluateBytesWithPolicies(document, policies, nil)
-	if err != nil {
-		return restate.TerminalError(fmt.Errorf("saved plan violates current schemas or policies: %w", err), 409)
-	}
-	if len(evaluated.Resources) != len(resources) {
-		return restate.TerminalError(fmt.Errorf("saved plan schema evaluation changed its resource set"), 409)
-	}
-	for name, signed := range resources {
-		current, ok := evaluated.Resources[name]
-		if !ok || !equalJSON(signed, current) {
-			return restate.TerminalError(fmt.Errorf(
-				"resource %q no longer matches the current schema or policy result; regenerate the plan", name,
-			), 409)
-		}
-	}
-	return nil
-}
-
-func equalJSON(left, right json.RawMessage) bool {
-	var leftValue any
-	var rightValue any
-	if json.Unmarshal(left, &leftValue) != nil || json.Unmarshal(right, &rightValue) != nil {
-		return false
-	}
-	return reflect.DeepEqual(leftValue, rightValue)
 }

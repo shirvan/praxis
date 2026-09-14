@@ -67,6 +67,25 @@ func (s *PraxisCommandService) RollbackTo(ctx restate.Context, req types.Rollbac
 	if err != nil {
 		return DeployResponse{}, err
 	}
+	if snapshot == nil {
+		return DeployResponse{}, restate.TerminalError(fmt.Errorf(
+			"deployment %q generation %d has no plan snapshot",
+			key, req.ToGeneration), 409)
+	}
+	if strings.TrimSpace(snapshot.TemplatePath) == "" {
+		return DeployResponse{}, restate.TerminalError(fmt.Errorf(
+			"deployment %q generation %d has no template identity",
+			key, req.ToGeneration), 409)
+	}
+
+	// Validate the historical execution contract against today's account
+	// bindings, provider registry, schemas, and policies before InitDeployment
+	// can reserve resources or trigger any cleanup. Rollback deliberately does
+	// not compare the original template source hash: the snapshot is the
+	// requested desired state, while current safety rules still apply.
+	if err := s.validateExecutionPlanContract(ctx, *snapshot); err != nil {
+		return DeployResponse{}, err
+	}
 
 	// Replay the stored plan through the normal submit path. removeMissing
 	// deletes resources added after the target generation; fresh flags mean
@@ -79,7 +98,7 @@ func (s *PraxisCommandService) RollbackTo(ctx restate.Context, req types.Rollbac
 		snapshot.Workspace,
 		snapshot.Variables,
 		snapshot.Resources,
-		fmt.Sprintf("rollback://gen-%d", req.ToGeneration),
+		snapshot.TemplatePath,
 		true,  // removeMissing
 		false, // orphanRemoved
 		nil,   // forceReplace

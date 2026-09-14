@@ -7,12 +7,78 @@ import (
 	"testing"
 	"time"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
+	restate "github.com/restatedev/sdk-go"
+	"github.com/restatedev/sdk-go/mocks"
+
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/shirvan/praxis/internal/core/authservice"
 	"github.com/shirvan/praxis/internal/core/orchestrator"
 	"github.com/shirvan/praxis/pkg/types"
 )
+
+type mismatchingRollbackAuth struct{}
+
+func (mismatchingRollbackAuth) GetCredentials(restate.Context, string) (aws.Config, error) {
+	return aws.Config{}, nil
+}
+
+func (mismatchingRollbackAuth) RefreshCredentials(restate.Context, string) (aws.Config, error) {
+	return aws.Config{}, nil
+}
+
+func (mismatchingRollbackAuth) GetAccountIdentity(restate.Context, string) (authservice.AccountIdentity, error) {
+	return authservice.AccountIdentity{AccountID: "999999999999"}, nil
+}
+
+func TestRollbackTo_NilSnapshotFailsBeforeSubmission(t *testing.T) {
+	mockCtx := mocks.NewMockContext(t)
+	mockCtx.EXPECT().MockObjectClient(orchestrator.DeploymentStateServiceName, "app", "ListGenerations").
+		RequestAndReturn(restate.Void{}, []orchestrator.GenerationRecord{{
+			Generation: 1, FinalStatus: types.DeploymentComplete,
+		}}, nil)
+	mockCtx.EXPECT().MockObjectClient(orchestrator.DeploymentStateServiceName, "app", "GetPlanSnapshot").
+		RequestAndReturn(int64(1), (*orchestrator.DeploymentPlan)(nil), nil)
+
+	service := &PraxisCommandService{}
+	_, err := service.RollbackTo(restate.WithMockContext(mockCtx), types.RollbackToRequest{
+		DeploymentKey: "app",
+		ToGeneration:  1,
+	})
+	require.Error(t, err)
+	assert.True(t, restate.IsTerminalError(err))
+	assert.Equal(t, restate.Code(409), restate.ErrorCode(err))
+	assert.Contains(t, err.Error(), "has no plan snapshot")
+}
+
+func TestRollbackTo_RejectsChangedAccountBeforeSubmission(t *testing.T) {
+	mockCtx := mocks.NewMockContext(t)
+	mockCtx.EXPECT().MockObjectClient(orchestrator.DeploymentStateServiceName, "app", "ListGenerations").
+		RequestAndReturn(restate.Void{}, []orchestrator.GenerationRecord{{
+			Generation: 1, FinalStatus: types.DeploymentComplete,
+		}}, nil)
+	mockCtx.EXPECT().MockObjectClient(orchestrator.DeploymentStateServiceName, "app", "GetPlanSnapshot").
+		RequestAndReturn(int64(1), &orchestrator.DeploymentPlan{
+			Key: "app", Account: "prod", AccountID: "123456789012", CreatedAt: time.Now().UTC(),
+			TemplatePath: "inline://historical",
+			Resources: []orchestrator.PlanResource{{
+				Name: "bucket", Kind: "S3Bucket", Account: "prod", AccountID: "123456789012",
+				DriverService: "S3Bucket", Key: "123456789012~bucket",
+				Spec:         json.RawMessage(`{"apiVersion":"praxis.io/alpha","kind":"S3Bucket","metadata":{"name":"bucket"},"spec":{"account":"prod","region":"us-east-1"}}`),
+				Dependencies: []string{}, Expressions: map[string]string{},
+			}}}, nil)
+
+	service := &PraxisCommandService{auth: mismatchingRollbackAuth{}}
+	_, err := service.RollbackTo(restate.WithMockContext(mockCtx), types.RollbackToRequest{
+		DeploymentKey: "app", ToGeneration: 1,
+	})
+	require.Error(t, err)
+	assert.True(t, restate.IsTerminalError(err))
+	assert.Equal(t, restate.Code(409), restate.ErrorCode(err))
+	assert.Contains(t, err.Error(), `account alias "prod" resolved to AWS account 999999999999`)
+}
 
 func TestWriteAndReadSavedPlan(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "plan.json")
