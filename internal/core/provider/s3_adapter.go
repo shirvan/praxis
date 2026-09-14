@@ -20,14 +20,10 @@ import (
 	"github.com/shirvan/praxis/pkg/types"
 )
 
-// S3Adapter is the descriptor-driven adapter for S3Bucket, extended with
-// per-kind default timeouts and a custom live Observe. The generic adapter
-// owns data-source lookup execution.
+// S3Adapter is the descriptor-driven adapter for S3Bucket. The generic
+// adapter owns plan and data-source lookup execution.
 type S3Adapter struct {
 	*GenericAdapter[s3.S3BucketSpec, s3.S3BucketOutputs, s3.ObservedState]
-	auth              authservice.AuthClient
-	staticPlanningAPI s3.S3API
-	apiFactory        func(aws.Config) s3.S3API
 }
 
 func s3Descriptor() GenericDescriptor[s3.S3BucketSpec, s3.S3BucketOutputs, s3.ObservedState] {
@@ -149,10 +145,6 @@ func s3LookupProbe(api s3.S3API) LookupProbeFunc[s3.S3BucketOutputs] {
 func NewS3AdapterWithAuth(auth authservice.AuthClient) *S3Adapter {
 	return &S3Adapter{
 		GenericAdapter: NewGenericAdapter(s3Descriptor(), auth),
-		auth:           auth,
-		apiFactory: func(cfg aws.Config) s3.S3API {
-			return s3.NewS3API(awsclient.NewS3Client(cfg))
-		},
 	}
 }
 
@@ -160,74 +152,13 @@ func NewS3AdapterWithAuth(auth authservice.AuthClient) *S3Adapter {
 // probe and the Observe/Lookup paths. This is primarily useful in tests.
 func NewS3AdapterWithAPI(api s3.S3API) *S3Adapter {
 	return &S3Adapter{
-		GenericAdapter:    NewGenericAdapterWithProbes(s3Descriptor(), s3Probe(api), s3LookupProbe(api)),
-		staticPlanningAPI: api,
+		GenericAdapter: NewGenericAdapterWithProbes(s3Descriptor(), s3Probe(api), s3LookupProbe(api)),
 	}
 }
 
 // DefaultTimeouts provides a longer delete timeout for bucket deletion.
 func (a *S3Adapter) DefaultTimeouts() types.ResourceTimeouts {
 	return types.ResourceTimeouts{Delete: "10m"}
-}
-
-// Observe performs a lightweight live check against AWS to determine whether
-// the S3 bucket exists and matches the desired spec. This implements the
-// Observer interface for the observe-before-act pattern.
-func (a *S3Adapter) Observe(ctx restate.Context, key string, account string, spec any) (ObserveResult, error) {
-	desired, err := castSpec[s3.S3BucketSpec](spec)
-	if err != nil {
-		return ObserveResult{}, err
-	}
-	api, err := a.planningAPI(ctx, account)
-	if err != nil {
-		return ObserveResult{}, err
-	}
-	type describeResult struct {
-		State s3.ObservedState
-		Found bool
-	}
-	result, err := restate.Run(ctx, func(rc restate.RunContext) (describeResult, error) {
-		obs, descErr := api.DescribeBucket(rc, desired.BucketName)
-		if descErr != nil {
-			if s3.IsNotFound(descErr) {
-				return describeResult{Found: false}, nil
-			}
-			return describeResult{}, descErr
-		}
-		return describeResult{State: obs, Found: true}, nil
-	})
-	if err != nil {
-		return ObserveResult{}, err
-	}
-	if !result.Found {
-		return ObserveResult{Exists: false}, nil
-	}
-	upToDate := !s3.HasDrift(desired, result.State)
-	outputs, _ := a.NormalizeOutputs(s3.S3BucketOutputs{
-		ARN:        fmt.Sprintf("arn:aws:s3:::%s", desired.BucketName),
-		BucketName: desired.BucketName,
-		Region:     desired.Region,
-		DomainName: fmt.Sprintf("%s.s3.%s.amazonaws.com", desired.BucketName, desired.Region),
-	})
-	return ObserveResult{Exists: true, UpToDate: upToDate, Outputs: outputs}, nil
-}
-
-// planningAPI returns the AWS API client used for Observe (read-only)
-// operations. In production it resolves credentials for the given account via
-// the auth client and creates a fresh API. In tests it returns the
-// staticPlanningAPI.
-func (a *S3Adapter) planningAPI(ctx restate.Context, account string) (s3.S3API, error) {
-	if a.staticPlanningAPI != nil {
-		return a.staticPlanningAPI, nil
-	}
-	if a.auth == nil || a.apiFactory == nil {
-		return nil, fmt.Errorf("S3 adapter planning API is not configured")
-	}
-	awsCfg, err := a.auth.GetCredentials(ctx, account)
-	if err != nil {
-		return nil, fmt.Errorf("resolve S3 planning account %q: %w", account, err)
-	}
-	return a.apiFactory(awsCfg), nil
 }
 
 func lookupS3Bucket(ctx restate.RunContext, api s3.S3API, filter LookupFilter) (s3.ObservedState, error) {

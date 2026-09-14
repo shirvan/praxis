@@ -33,32 +33,6 @@ func TestProductionRegistry_GenericLookupCoverage(t *testing.T) {
 	}
 }
 
-// --- Observer interface conformance ---
-
-func TestS3Adapter_ImplementsObserver(t *testing.T) {
-	adapter := NewS3AdapterWithAuth(nil)
-	_, ok := any(adapter).(Observer)
-	assert.True(t, ok, "S3Adapter should implement Observer")
-}
-
-func TestVPCAdapter_ImplementsObserver(t *testing.T) {
-	adapter := NewVPCAdapterWithAuth(nil)
-	_, ok := any(adapter).(Observer)
-	assert.True(t, ok, "VPCAdapter should implement Observer")
-}
-
-func TestSGAdapter_ImplementsObserver(t *testing.T) {
-	adapter := NewSecurityGroupAdapterWithAuth(nil)
-	_, ok := any(adapter).(Observer)
-	assert.True(t, ok, "SGAdapter should implement Observer")
-}
-
-func TestEC2Adapter_DoesNotImplementObserver(t *testing.T) {
-	adapter := NewEC2AdapterWithAuth(nil)
-	_, ok := any(adapter).(Observer)
-	assert.False(t, ok, "EC2Adapter should not implement Observer")
-}
-
 // --- TimeoutDefaultsProvider interface conformance ---
 
 func TestEC2Adapter_ImplementsTimeoutDefaults(t *testing.T) {

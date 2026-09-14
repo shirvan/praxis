@@ -19,14 +19,10 @@ import (
 	"github.com/shirvan/praxis/pkg/types"
 )
 
-// VPCAdapter is the descriptor-driven adapter for VPC, extended with per-kind
-// default timeouts and a live Observe check. The embedded GenericAdapter owns
-// plan and data-source lookup execution.
+// VPCAdapter is the descriptor-driven adapter for VPC. The embedded
+// GenericAdapter owns plan and data-source lookup execution.
 type VPCAdapter struct {
 	*GenericAdapter[vpc.VPCSpec, vpc.VPCOutputs, vpc.ObservedState]
-	auth              authservice.AuthClient
-	staticPlanningAPI vpc.VPCAPI
-	apiFactory        func(aws.Config) vpc.VPCAPI
 }
 
 func vpcDescriptor() GenericDescriptor[vpc.VPCSpec, vpc.VPCOutputs, vpc.ObservedState] {
@@ -173,10 +169,6 @@ func vpcLookupProbe(api vpc.VPCAPI) LookupProbeFunc[vpc.VPCOutputs] {
 func NewVPCAdapterWithAuth(auth authservice.AuthClient) *VPCAdapter {
 	return &VPCAdapter{
 		GenericAdapter: NewGenericAdapter(vpcDescriptor(), auth),
-		auth:           auth,
-		apiFactory: func(cfg aws.Config) vpc.VPCAPI {
-			return vpc.NewVPCAPI(awsclient.NewEC2Client(cfg))
-		},
 	}
 }
 
@@ -184,73 +176,13 @@ func NewVPCAdapterWithAuth(auth authservice.AuthClient) *VPCAdapter {
 // Used by tests.
 func NewVPCAdapterWithAPI(api vpc.VPCAPI) *VPCAdapter {
 	return &VPCAdapter{
-		GenericAdapter:    NewGenericAdapterWithProbes(vpcDescriptor(), vpcProbe(api), vpcLookupProbe(api)),
-		staticPlanningAPI: api,
+		GenericAdapter: NewGenericAdapterWithProbes(vpcDescriptor(), vpcProbe(api), vpcLookupProbe(api)),
 	}
 }
 
 // DefaultTimeouts provides per-kind default timeouts for VPCs.
 func (a *VPCAdapter) DefaultTimeouts() types.ResourceTimeouts {
 	return types.ResourceTimeouts{Create: "5m", Update: "5m", Delete: "10m"}
-}
-
-// Observe performs a lightweight live check to determine whether the VPC
-// exists and matches the desired spec. Implements the Observer interface.
-func (a *VPCAdapter) Observe(ctx restate.Context, key string, account string, spec any) (ObserveResult, error) {
-	desired, err := castSpec[vpc.VPCSpec](spec)
-	if err != nil {
-		return ObserveResult{}, err
-	}
-	// VPC needs the AWS VPC ID to describe; fetch from stored outputs.
-	outputs, getErr := restate.Object[vpc.VPCOutputs](ctx, a.ServiceName(), key, "GetOutputs").
-		Request(restate.Void{})
-	if getErr != nil || outputs.VpcId == "" {
-		return ObserveResult{Exists: false}, nil
-	}
-	api, err := a.planningAPI(ctx, account)
-	if err != nil {
-		return ObserveResult{}, err
-	}
-	type describeResult struct {
-		State vpc.ObservedState
-		Found bool
-	}
-	result, err := restate.Run(ctx, func(rc restate.RunContext) (describeResult, error) {
-		obs, descErr := api.DescribeVpc(rc, outputs.VpcId)
-		if descErr != nil {
-			if vpc.IsNotFound(descErr) {
-				return describeResult{Found: false}, nil
-			}
-			return describeResult{}, descErr
-		}
-		return describeResult{State: obs, Found: true}, nil
-	})
-	if err != nil {
-		return ObserveResult{}, err
-	}
-	if !result.Found {
-		return ObserveResult{Exists: false}, nil
-	}
-	upToDate := !vpc.HasDrift(desired, result.State)
-	return ObserveResult{Exists: true, UpToDate: upToDate, Outputs: normalizeVPCOutputs(outputs)}, nil
-}
-
-// planningAPI returns the AWS API client used for read-only describe
-// operations (Observe). In production it resolves credentials for the given
-// account via the auth client and creates a fresh API. In tests it returns
-// the staticPlanningAPI.
-func (a *VPCAdapter) planningAPI(ctx restate.Context, account string) (vpc.VPCAPI, error) {
-	if a.staticPlanningAPI != nil {
-		return a.staticPlanningAPI, nil
-	}
-	if a.auth == nil || a.apiFactory == nil {
-		return nil, fmt.Errorf("VPC adapter planning API is not configured")
-	}
-	awsCfg, err := a.auth.GetCredentials(ctx, account)
-	if err != nil {
-		return nil, fmt.Errorf("resolve VPC planning account %q: %w", account, err)
-	}
-	return a.apiFactory(awsCfg), nil
 }
 
 func lookupVPC(ctx restate.RunContext, api vpc.VPCAPI, filter LookupFilter) (vpc.ObservedState, error) {

@@ -17,9 +17,6 @@ import (
 
 type SecurityGroupAdapter struct {
 	*GenericAdapter[sg.SecurityGroupSpec, sg.SecurityGroupOutputs, sg.ObservedState]
-	auth       authservice.AuthClient
-	staticAPI  sg.SGAPI
-	apiFactory func(aws.Config) sg.SGAPI
 }
 
 func securityGroupDescriptor() GenericDescriptor[sg.SecurityGroupSpec, sg.SecurityGroupOutputs, sg.ObservedState] {
@@ -108,77 +105,19 @@ func securityGroupLookupProbe(api sg.SGAPI) LookupProbeFunc[sg.SecurityGroupOutp
 }
 
 func NewSecurityGroupAdapterWithAuth(auth authservice.AuthClient) *SecurityGroupAdapter {
-	factory := func(cfg aws.Config) sg.SGAPI { return sg.NewSGAPI(awsclient.NewEC2Client(cfg)) }
 	return &SecurityGroupAdapter{
 		GenericAdapter: NewGenericAdapter(securityGroupDescriptor(), auth),
-		auth:           auth,
-		apiFactory:     factory,
 	}
 }
 
 func NewSecurityGroupAdapterWithAPI(api sg.SGAPI) *SecurityGroupAdapter {
 	return &SecurityGroupAdapter{
 		GenericAdapter: NewGenericAdapterWithProbes(securityGroupDescriptor(), securityGroupProbe(api), securityGroupLookupProbe(api)),
-		staticAPI:      api,
 	}
-}
-
-func (a *SecurityGroupAdapter) Observe(ctx restate.Context, key string, account string, spec any) (ObserveResult, error) {
-	desired, err := castSpec[sg.SecurityGroupSpec](spec)
-	if err != nil {
-		return ObserveResult{}, err
-	}
-	outputs, getErr := restate.Object[sg.SecurityGroupOutputs](ctx, a.ServiceName(), key, "GetOutputs").Request(restate.Void{})
-	if getErr != nil || outputs.GroupId == "" {
-		return ObserveResult{Exists: false}, nil
-	}
-	api, err := a.resolveAPI(ctx, account, "")
-	if err != nil {
-		return ObserveResult{}, err
-	}
-	type describeResult struct {
-		State sg.ObservedState
-		Found bool
-	}
-	result, err := restate.Run(ctx, func(runCtx restate.RunContext) (describeResult, error) {
-		observed, describeErr := api.DescribeSecurityGroup(runCtx, outputs.GroupId)
-		if describeErr != nil {
-			if sg.IsNotFound(describeErr) {
-				return describeResult{Found: false}, nil
-			}
-			return describeResult{}, describeErr
-		}
-		return describeResult{State: observed, Found: true}, nil
-	})
-	if err != nil {
-		return ObserveResult{}, err
-	}
-	if !result.Found {
-		return ObserveResult{Exists: false}, nil
-	}
-	normalized, _ := a.NormalizeOutputs(outputs)
-	return ObserveResult{Exists: true, UpToDate: !sg.HasDrift(desired, result.State), Outputs: normalized}, nil
 }
 
 func (a *SecurityGroupAdapter) DefaultTimeouts() types.ResourceTimeouts {
 	return types.ResourceTimeouts{Create: "5m", Update: "5m", Delete: "5m"}
-}
-
-func (a *SecurityGroupAdapter) resolveAPI(ctx restate.Context, account, region string) (sg.SGAPI, error) {
-	if a.staticAPI != nil {
-		return a.staticAPI, nil
-	}
-	if a.auth == nil || a.apiFactory == nil {
-		return nil, fmt.Errorf("SecurityGroup adapter planning API is not configured")
-	}
-	config, err := a.auth.GetCredentials(ctx, account)
-	if err != nil {
-		return nil, fmt.Errorf("resolve SecurityGroup planning account %q: %w", account, err)
-	}
-	if strings.TrimSpace(region) != "" {
-		config.Region = strings.TrimSpace(region)
-	}
-	return a.apiFactory(config), nil
 }
 
 func lookupSecurityGroup(ctx restate.RunContext, api sg.SGAPI, filter LookupFilter) (sg.ObservedState, error) {

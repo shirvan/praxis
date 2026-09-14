@@ -340,64 +340,6 @@ func (w *DeploymentWorkflow) Run(ctx restate.WorkflowContext, plan DeploymentPla
 					continue
 				}
 
-				if !replaceSet[name] {
-					var (
-						observeResult provider.ObserveResult
-						observeErr    error
-					)
-					if observer, ok := adapter.(provider.Observer); ok {
-						observeResult, observeErr = observer.Observe(ctx, resource.Key, resourceAccount(resource, plan), decodedSpec)
-					} else {
-						observeResult, observeErr = provider.ObserveStoredState(ctx, adapter, resource.Key, decodedSpec)
-					}
-					if observeErr != nil {
-						ctx.Log().Warn("observe-before-act failed; falling back to provision", "resource", name, "kind", resource.Kind, "error", observeErr.Error())
-					} else {
-						lifecycleMatches, lifecycleErr := provider.StoredLifecycleMatches(ctx, adapter, resource.Key, resource.Lifecycle)
-						if lifecycleErr != nil {
-							ctx.Log().Warn("observe lifecycle failed; falling back to provision", "resource", name, "kind", resource.Kind, "error", lifecycleErr.Error())
-						}
-						if observeResult.Exists && observeResult.UpToDate && lifecycleMatches {
-							conditions := readyConditions(exec.conditionsFor(name), loopNow, "resource already up to date")
-							exec.markReady(name, observeResult.Outputs)
-							exec.setConditions(name, conditions)
-							if err := updateDeploymentResource(ctx, plan.Key, ResourceUpdate{
-								Name:       name,
-								Status:     types.DeploymentResourceReady,
-								Outputs:    observeResult.Outputs,
-								Conditions: conditions,
-							}); err != nil {
-								return DeploymentResult{}, err
-							}
-							readyEvent, eventErr := NewResourceReadyEvent(plan.Key, plan.Workspace, state.Generation, time.Time{}, name, resource.Kind, observeResult.Outputs)
-							if eventErr != nil {
-								return DeploymentResult{}, eventErr
-							}
-							// resource.ready events are load-bearing: RollbackPlan is
-							// built exclusively from them (event_store.go), so a
-							// silently dropped ready event would orphan this resource
-							// in every future rollback. Must persist, not best-effort.
-							if err := EmitDeploymentCloudEvent(ctx, readyEvent); err != nil {
-								return DeploymentResult{}, err
-							}
-							if err := upsertResourceIndex(ctx, ResourceIndexEntry{
-								Kind:          resource.Kind,
-								Key:           resource.Key,
-								Account:       resource.Account,
-								AccountID:     resource.AccountID,
-								DeploymentKey: plan.Key,
-								ResourceName:  name,
-								Workspace:     plan.Workspace,
-								Status:        string(types.DeploymentResourceReady),
-								CreatedAt:     plan.CreatedAt,
-							}); err != nil {
-								return DeploymentResult{}, err
-							}
-							continue
-						}
-					}
-				}
-
 				// Force replacement: delete the existing resource before re-provisioning.
 				if replaceSet[name] {
 					if resource.Lifecycle != nil && resource.Lifecycle.PreventDestroy {
