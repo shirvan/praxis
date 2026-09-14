@@ -88,8 +88,7 @@ func RunAWS[T any](
 		var zero T
 		return zero, restate.TerminalError(fmt.Errorf("RunAWS requires an explicit error classifier"), 500)
 	}
-	return restate.Run(ctx, func(runCtx restate.RunContext) (T, error) {
-		result, err := operation(runCtx)
-		return result, ClassifyAWS(err, classify)
-	})
+	return authservice.RunWithCredentialRefresh(ctx, operation, func(err error) error {
+		return ClassifyAWS(err, classify)
+	}, awserr.IsExpiredToken)
 }

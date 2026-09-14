@@ -15,14 +15,13 @@ type CredentialResponse struct {
 	EndpointURL     string `json:"endpointUrl,omitempty"`
 	ExpiresAt       string `json:"expiresAt,omitempty"`
 
-	// Source identifies how the credentials were resolved. When it is
-	// SourceDefaultChain the key fields are empty and callers must use the
-	// AWS default credential chain instead of a static provider.
+	// Source identifies how the credentials were resolved. Default-chain
+	// responses still carry the frozen key snapshot used for STS validation.
 	Source string `json:"source,omitempty"`
 }
 
-// SourceDefaultChain marks credentials that come from the AWS default
-// credential chain (env, IMDS, shared config) rather than resolved strings.
+// SourceDefaultChain marks credentials that originated from the AWS default
+// credential chain (env, IMDS, shared config).
 const SourceDefaultChain = "default-chain"
 
 // CredentialStatus is the read-only view returned by GetStatus.
@@ -66,7 +65,7 @@ type AuthState struct {
 }
 
 // CachedCredential holds the credential data cached in Restate state.
-// ExpiresAt is empty for static/default credentials (which don't expire).
+// ExpiresAt is empty only for non-expiring credentials.
 type CachedCredential struct {
 	AccessKeyID     string `json:"accessKeyId"`
 	SecretAccessKey string `json:"secretAccessKey"`

@@ -675,11 +675,11 @@ func (s *PraxisCommandService) resolveSSMByResourceAccount(
 	resolved := make(map[string]json.RawMessage, len(specs))
 	sensitive := resolver.NewSensitiveParams()
 	for _, alias := range aliases {
-		ssmResolver, err := s.newSSMResolver(ctx, alias)
+		scopedCtx, ssmResolver, err := s.newSSMResolver(ctx, alias)
 		if err != nil {
 			return nil, nil, err
 		}
-		groupResolved, groupSensitive, err := ssmResolver.Resolve(ctx, groups[alias])
+		groupResolved, groupSensitive, err := ssmResolver.Resolve(scopedCtx, groups[alias])
 		if err != nil {
 			return nil, nil, err
 		}

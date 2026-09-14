@@ -4,9 +4,18 @@ import (
 	"encoding/json"
 	"testing"
 
+	"github.com/aws/smithy-go"
+	restate "github.com/restatedev/sdk-go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+func TestClassifySSMError_ExpiredCredentialsTerminalAfterRefreshBudget(t *testing.T) {
+	err := classifySSMError(&smithy.GenericAPIError{Code: "ExpiredTokenException", Message: "expired"})
+	require.Error(t, err)
+	assert.True(t, restate.IsTerminalError(err))
+	assert.Equal(t, restate.Code(401), restate.ErrorCode(err))
+}
 
 func TestRestateSSMResolver_ResolveWithFetcher_TracksSensitivePaths(t *testing.T) {
 	resolver := NewRestateSSMResolver(NewSSMResolver(&mockSSMClient{}))

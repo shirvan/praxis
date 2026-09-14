@@ -248,6 +248,10 @@ func (a *GenericAdapter[S, O, Obs]) Plan(ctx restate.Context, key string, accoun
 		return planCreate(desired, a.desc.SensitiveFields)
 	}
 
+	if a.staticProbe == nil {
+		ctx = authservice.WithCredentialScope(ctx)
+	}
+
 	probe, err := a.planProbe(ctx, account)
 	if err != nil {
 		return "", nil, err
@@ -257,7 +261,7 @@ func (a *GenericAdapter[S, O, Obs]) Plan(ctx restate.Context, key string, accoun
 		State Obs  `json:"state"`
 		Found bool `json:"found"`
 	}
-	result, err := restate.Run(ctx, func(runCtx restate.RunContext) (describePlanResult, error) {
+	result, err := authservice.RunWithCredentialRefresh(ctx, func(runCtx restate.RunContext) (describePlanResult, error) {
 		state, found, describeErr := probe(runCtx, PlanProbeInput[S, O]{
 			Key:      key,
 			Identity: identity,
@@ -265,10 +269,10 @@ func (a *GenericAdapter[S, O, Obs]) Plan(ctx restate.Context, key string, accoun
 			Outputs:  outputs,
 		})
 		if describeErr != nil {
-			return describePlanResult{}, classifyPlanProbeError(describeErr)
+			return describePlanResult{}, describeErr
 		}
 		return describePlanResult{State: state, Found: found}, nil
-	})
+	}, classifyPlanProbeError, awserr.IsExpiredToken)
 	if err != nil {
 		return "", nil, err
 	}
@@ -285,8 +289,8 @@ func (a *GenericAdapter[S, O, Obs]) Plan(ctx restate.Context, key string, accoun
 
 func classifyPlanProbeError(err error) error {
 	if awserr.IsExpiredToken(err) {
-		// The probe's credentials were resolved before entering restate.Run;
-		// retrying this same durable call cannot refresh them.
+		// RunWithCredentialRefresh intercepts this raw provider error when a
+		// credential scope is present. This remains the unscoped fallback.
 		return restate.TerminalError(err, 401)
 	}
 	if awserr.IsAccessDenied(err) {
@@ -324,6 +328,10 @@ func (a *GenericAdapter[S, O, Obs]) Lookup(ctx restate.Context, account string, 
 		return nil, restate.TerminalError(err, 400)
 	}
 
+	if a.staticLookupProbe == nil {
+		ctx = authservice.WithCredentialScope(ctx)
+	}
+
 	probe, effectiveRegion, err := a.lookupProbe(ctx, account, filter.Region)
 	if err != nil {
 		return nil, err
@@ -335,10 +343,10 @@ func (a *GenericAdapter[S, O, Obs]) Lookup(ctx restate.Context, account string, 
 	type lookupResult struct {
 		Outputs O `json:"outputs"`
 	}
-	result, err := restate.Run(ctx, func(runCtx restate.RunContext) (lookupResult, error) {
+	result, err := authservice.RunWithCredentialRefresh(ctx, func(runCtx restate.RunContext) (lookupResult, error) {
 		outputs, found, lookupErr := probe(runCtx, filter)
 		if lookupErr != nil {
-			return lookupResult{}, classifyLookupProbeError(lookupErr)
+			return lookupResult{}, lookupErr
 		}
 		if !found {
 			return lookupResult{}, restate.TerminalError(
@@ -347,7 +355,7 @@ func (a *GenericAdapter[S, O, Obs]) Lookup(ctx restate.Context, account string, 
 			)
 		}
 		return lookupResult{Outputs: outputs}, nil
-	})
+	}, classifyLookupProbeError, awserr.IsExpiredToken)
 	if err != nil {
 		return nil, err
 	}

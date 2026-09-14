@@ -12,10 +12,12 @@ package authservice
 import (
 	"context"
 	"errors"
+	"reflect"
 	"testing"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/smithy-go"
 	restate "github.com/restatedev/sdk-go"
 	"github.com/restatedev/sdk-go/mocks"
@@ -308,13 +310,29 @@ func TestGetCredentials_DefaultSource_ValidatesViaCallerIdentity(t *testing.T) {
 		"default": {Region: "us-east-1", CredentialSource: "default"},
 	}}
 	svc := NewAuthServiceWithFactory(bootstrap, fakeFactory(fake))
+	svc.baseConfig = func(AccountConfig) (aws.Config, error) {
+		return aws.Config{
+			Region:      "us-east-1",
+			Credentials: credentials.NewStaticCredentialsProvider("AKIDDEFAULT", "SECRETDEFAULT", "TOKENDEFAULT"),
+		}, nil
+	}
+	var stsConfig aws.Config
+	svc.stsFactory = func(cfg aws.Config) STSAPI {
+		stsConfig = cfg
+		return fake
+	}
 
 	var captured *AuthState
 	mockCtx := mocks.NewMockContext(t)
 	mockCtx.EXPECT().Key().Return("default")
 	expectNoState(mockCtx)
-	mockCtx.EXPECT().RunAndReturn(testNow, nil)                // journaledNow
-	mockCtx.EXPECT().RunAndExpect(mockCtx, fake.identity, nil) // GetCallerIdentity Run block
+	mockCtx.EXPECT().RunAndReturn(testNow, nil) // journaledNow
+	mockCtx.On("Run", mock.Anything, mock.Anything).Once().Run(func(args mock.Arguments) {
+		fn := args.Get(0).(func(restate.RunContext) (any, error))
+		value, runErr := fn(mockCtx)
+		require.NoError(t, runErr)
+		reflect.ValueOf(args.Get(1)).Elem().Set(reflect.ValueOf(value))
+	}).Return(nil)
 	captureSetState(mockCtx, &captured)
 
 	resp, err := svc.GetCredentials(restate.WithMockContext(mockCtx), "")
@@ -323,13 +341,19 @@ func TestGetCredentials_DefaultSource_ValidatesViaCallerIdentity(t *testing.T) {
 	assert.Equal(t, 1, fake.identityCalls)
 	assert.Equal(t, SourceDefaultChain, resp.Source)
 	assert.Equal(t, "123456789012", resp.AccountID)
-	assert.Empty(t, resp.AccessKeyID, "default-chain responses carry no inline keys")
+	assert.Equal(t, "AKIDDEFAULT", resp.AccessKeyID)
+	assert.Equal(t, "SECRETDEFAULT", resp.SecretAccessKey)
+	assert.Equal(t, "TOKENDEFAULT", resp.SessionToken)
 	assert.Equal(t, "us-east-1", resp.Region)
 
 	require.NotNil(t, captured)
 	require.NotNil(t, captured.CachedCredential)
 	assert.Equal(t, SourceDefaultChain, captured.CachedCredential.Source)
+	assert.Equal(t, "AKIDDEFAULT", captured.CachedCredential.AccessKeyID)
 	assert.Equal(t, "123456789012", captured.AccountID)
+	stsCredentials, stsErr := stsConfig.Credentials.Retrieve(context.Background())
+	require.NoError(t, stsErr)
+	assert.Equal(t, "AKIDDEFAULT", stsCredentials.AccessKeyID, "STS must validate the frozen default snapshot")
 }
 
 func TestGetCredentials_UnknownAlias_Terminal404(t *testing.T) {

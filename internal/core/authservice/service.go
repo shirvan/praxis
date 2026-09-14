@@ -38,6 +38,7 @@ const ServiceName = "AuthService"
 type AuthService struct {
 	bootstrap  *AccountsConfig         // env-var seed for first-boot; nil in production
 	stsFactory func(aws.Config) STSAPI // creates STS API wrapper; mockable for tests
+	baseConfig func(AccountConfig) (aws.Config, error)
 }
 
 // NewAuthService creates an AuthService with the default STS factory.
@@ -46,6 +47,7 @@ func NewAuthService(bootstrap *AccountsConfig) *AuthService {
 	return &AuthService{
 		bootstrap:  bootstrap,
 		stsFactory: NewSTSAPI,
+		baseConfig: resolveBaseConfig,
 	}
 }
 
@@ -54,6 +56,7 @@ func NewAuthServiceWithFactory(bootstrap *AccountsConfig, factory func(aws.Confi
 	return &AuthService{
 		bootstrap:  bootstrap,
 		stsFactory: factory,
+		baseConfig: resolveBaseConfig,
 	}
 }
 
@@ -366,7 +369,7 @@ func (a *AuthService) resolveRole(ctx restate.ObjectContext, state *AuthState, c
 }
 
 func (a *AuthService) resolveDefault(ctx restate.ObjectContext, state *AuthState, cfg AccountConfig, alias string) error {
-	baseCfg, err := resolveBaseConfig(cfg)
+	baseCfg, err := a.baseConfig(cfg)
 	if err != nil {
 		authErr := errConfigLoad(alias, err)
 		if authErr.IsRetryable() {
@@ -375,18 +378,58 @@ func (a *AuthService) resolveDefault(ctx restate.ObjectContext, state *AuthState
 		return restate.TerminalError(authErr, restate.Code(authErr.HTTPCode()))
 	}
 
-	accountID, err := a.resolveAccountID(ctx, baseCfg, alias)
+	type defaultSnapshot struct {
+		AccessKeyID     string `json:"accessKeyId"`
+		SecretAccessKey string `json:"secretAccessKey"`
+		SessionToken    string `json:"sessionToken,omitempty"`
+		ExpiresAt       string `json:"expiresAt,omitempty"`
+		AccountID       string `json:"accountId"`
+	}
+	snapshot, err := restate.Run(ctx, func(rc restate.RunContext) (defaultSnapshot, error) {
+		resolved, retrieveErr := baseCfg.Credentials.Retrieve(rc)
+		if retrieveErr != nil {
+			return defaultSnapshot{}, classifySTSError(errCredentialRetrieval(alias, retrieveErr), retrieveErr)
+		}
+		frozenCfg := baseCfg
+		frozenCfg.Credentials = credentials.NewStaticCredentialsProvider(
+			resolved.AccessKeyID, resolved.SecretAccessKey, resolved.SessionToken,
+		)
+		identity, identityErr := a.stsFactory(frozenCfg).GetCallerIdentity(rc)
+		if identityErr != nil {
+			return defaultSnapshot{}, classifySTSError(errCredentialRetrieval(alias, identityErr), identityErr)
+		}
+		if identity == nil || !validAWSAccountID(identity.Account) {
+			return defaultSnapshot{}, restate.TerminalError(
+				fmt.Errorf("account %q: STS returned an invalid account ID", alias), 500,
+			)
+		}
+		expiresAt := ""
+		if resolved.CanExpire && !resolved.Expires.IsZero() {
+			expiresAt = resolved.Expires.UTC().Format(time.RFC3339)
+		}
+		return defaultSnapshot{
+			AccessKeyID:     resolved.AccessKeyID,
+			SecretAccessKey: resolved.SecretAccessKey,
+			SessionToken:    resolved.SessionToken,
+			ExpiresAt:       expiresAt,
+			AccountID:       identity.Account,
+		}, nil
+	})
 	if err != nil {
 		return err
 	}
 
-	// Default chain manages its own refresh — we just store the fact that it
-	// works. The Source marker tells buildAWSConfig to use the default chain
-	// instead of treating the (empty) key fields as static credentials.
+	// Snapshot the default chain too. The snapshot used for STS is the exact
+	// snapshot returned to drivers, preventing a later SDK provider refresh
+	// from silently targeting a different account.
 	state.CachedCredential = &CachedCredential{
-		Source: SourceDefaultChain,
+		AccessKeyID:     snapshot.AccessKeyID,
+		SecretAccessKey: snapshot.SecretAccessKey,
+		SessionToken:    snapshot.SessionToken,
+		ExpiresAt:       snapshot.ExpiresAt,
+		Source:          SourceDefaultChain,
 	}
-	state.AccountID = accountID
+	state.AccountID = snapshot.AccountID
 	return nil
 }
 

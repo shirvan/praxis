@@ -7,6 +7,7 @@ import (
 
 	restate "github.com/restatedev/sdk-go"
 
+	"github.com/shirvan/praxis/internal/core/authservice"
 	"github.com/shirvan/praxis/internal/drivers"
 	"github.com/shirvan/praxis/internal/eventing"
 	"github.com/shirvan/praxis/pkg/types"
@@ -96,6 +97,7 @@ func restoreDesiredOnProvisionConflict[S, O, Obs any](state *State[S, O, Obs], p
 
 func (d *Driver[S, O, Obs]) Provision(ctx restate.ObjectContext, request types.ProvisionRequest) (O, error) {
 	var zero O
+	ctx = authservice.WithCredentialScope(ctx)
 	if err := validateLifecyclePolicy(request.Lifecycle); err != nil {
 		return zero, restate.TerminalError(err, 400)
 	}
@@ -333,6 +335,7 @@ func (d *Driver[S, O, Obs]) Provision(ctx restate.ObjectContext, request types.P
 
 func (d *Driver[S, O, Obs]) Import(ctx restate.ObjectContext, ref types.ImportRef) (O, error) {
 	var zero O
+	ctx = authservice.WithCredentialScope(ctx)
 	if !d.descriptor.Capabilities.Import {
 		return zero, restate.TerminalError(fmt.Errorf("%s does not support import", d.ServiceName()), 400)
 	}
@@ -432,6 +435,7 @@ func (d *Driver[S, O, Obs]) Import(ctx restate.ObjectContext, ref types.ImportRe
 }
 
 func (d *Driver[S, O, Obs]) Delete(ctx restate.ObjectContext) error {
+	ctx = authservice.WithCredentialScope(ctx)
 	state, err := loadState[S, O, Obs](ctx)
 	if err != nil {
 		return err
@@ -475,6 +479,7 @@ func (d *Driver[S, O, Obs]) Delete(ctx restate.ObjectContext) error {
 }
 
 func (d *Driver[S, O, Obs]) Reconcile(ctx restate.ObjectContext, request types.ReconcileRequest) (types.ReconcileResult, error) {
+	ctx = authservice.WithCredentialScope(ctx)
 	state, err := loadState[S, O, Obs](ctx)
 	if err != nil {
 		return types.ReconcileResult{}, err

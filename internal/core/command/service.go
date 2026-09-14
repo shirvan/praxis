@@ -221,10 +221,12 @@ func (s *PraxisCommandService) workspaceRequiresApproval(ctx restate.Context, re
 // performs SSM GetParameter calls inside restate.Run blocks, ensuring that
 // resolved secret values are journaled exactly once and replayed without
 // re-fetching on retries.
-func (s *PraxisCommandService) newSSMResolver(ctx restate.Context, accountName string) (*resolver.RestateSSMResolver, error) {
+
+func (s *PraxisCommandService) newSSMResolver(ctx restate.Context, accountName string) (restate.Context, *resolver.RestateSSMResolver, error) {
+	ctx = authservice.WithCredentialScope(ctx)
 	awsCfg, err := s.auth.GetCredentials(ctx, accountName)
 	if err != nil {
-		return nil, fmt.Errorf("resolve AWS config for account %q: %w", accountName, err)
+		return ctx, nil, fmt.Errorf("resolve AWS config for account %q: %w", accountName, err)
 	}
-	return resolver.NewRestateSSMResolver(resolver.NewSSMResolver(ssm.NewFromConfig(awsCfg))), nil
+	return ctx, resolver.NewRestateSSMResolver(resolver.NewSSMResolver(ssm.NewFromConfig(awsCfg))), nil
 }

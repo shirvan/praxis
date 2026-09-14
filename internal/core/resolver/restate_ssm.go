@@ -6,6 +6,7 @@ import (
 
 	restate "github.com/restatedev/sdk-go"
 
+	"github.com/shirvan/praxis/internal/core/authservice"
 	"github.com/shirvan/praxis/internal/drivers/awserr"
 )
 
@@ -45,29 +46,33 @@ func (r *RestateSSMResolver) Resolve(
 	}
 
 	return r.resolveWithFetcher(rawSpecs, func(paths []string) (map[string]string, error) {
-		return restate.Run(ctx, func(runCtx restate.RunContext) (map[string]string, error) {
+		return authservice.RunWithCredentialRefresh(ctx, func(runCtx restate.RunContext) (map[string]string, error) {
 			result, err := r.inner.batchFetchMap(runCtx, paths)
-			if err != nil {
-				return nil, classifySSMError(err)
-			}
-			return result, nil
-		})
+			return result, err
+		}, classifySSMError, awserr.IsExpiredToken)
 	})
 }
 
 // classifySSMError maps SSM fetch failures to Restate semantics: throttling
-// is returned bare so Restate retries it; everything else is terminal with a
-// code that reflects the failure class.
+// is returned bare so Restate retries it. Only explicit SSM request failures
+// are terminal; unknown transport and provider failures remain retryable.
 func classifySSMError(err error) error {
+	if err == nil || restate.IsTerminalError(err) {
+		return err
+	}
 	switch {
 	case awserr.IsThrottled(err):
 		return err
+	case awserr.IsExpiredToken(err):
+		return restate.TerminalError(err, 401)
 	case awserr.HasCode(err, "ParameterNotFound"):
 		return restate.TerminalError(err, 404)
 	case awserr.IsAccessDenied(err):
 		return restate.TerminalError(err, 403)
+	case awserr.IsValidation(err):
+		return restate.TerminalError(err, 400)
 	default:
-		return restate.TerminalError(err, 500)
+		return err
 	}
 }
 

@@ -24,6 +24,10 @@ type AuthClient interface {
 	// AuthService; "default" is used when alias is empty.
 	GetCredentials(ctx restate.Context, accountAlias string) (aws.Config, error)
 
+	// RefreshCredentials force-resolves a new frozen credential snapshot for
+	// an alias. It is used only after a provider operation reports expiry.
+	RefreshCredentials(ctx restate.Context, accountAlias string) (aws.Config, error)
+
 	// GetAccountIdentity resolves the stable AWS account ID behind an
 	// operator-defined alias. Resource identity must use AccountID rather than
 	// the mutable alias.
@@ -45,11 +49,32 @@ func NewAuthClient() *RestateAuthClient {
 // aws.Config from the returned credential data. The account alias defaults
 // to "default" when empty, which maps to the bootstrap account from env vars.
 func (c *RestateAuthClient) GetCredentials(ctx restate.Context, accountAlias string) (aws.Config, error) {
-	_, creds, err := c.credentialResponse(ctx, accountAlias)
+	if cfg, ok := scopedConfig(ctx, accountAlias); ok {
+		return cfg, nil
+	}
+	alias, creds, err := c.credentialResponse(ctx, accountAlias)
 	if err != nil {
 		return aws.Config{}, err
 	}
+	cfg, err := buildAWSConfig(creds)
+	if err != nil {
+		return aws.Config{}, err
+	}
+	if err := registerScopedConfig(ctx, alias, c, cfg); err != nil {
+		return aws.Config{}, err
+	}
+	if scoped, ok := scopedConfig(ctx, alias); ok {
+		return scoped, nil
+	}
+	return cfg, nil
+}
 
+func (c *RestateAuthClient) RefreshCredentials(ctx restate.Context, accountAlias string) (aws.Config, error) {
+	alias := normalizedAlias(accountAlias)
+	creds, err := restate.Object[CredentialResponse](ctx, ServiceName, alias, "RefreshCredentials").Request(alias)
+	if err != nil {
+		return aws.Config{}, fmt.Errorf("auth: refresh credentials for %q: %w", alias, err)
+	}
 	return buildAWSConfig(creds)
 }
 
@@ -88,14 +113,39 @@ func NewLocalAuthClient(registry *auth.Registry) *LocalAuthClient {
 	return &LocalAuthClient{registry: registry}
 }
 
-func (c *LocalAuthClient) GetCredentials(_ restate.Context, accountAlias string) (aws.Config, error) {
-	return c.registry.Resolve(accountAlias)
+func (c *LocalAuthClient) GetCredentials(ctx restate.Context, accountAlias string) (aws.Config, error) {
+	alias, err := c.localAlias(accountAlias)
+	if err != nil {
+		return aws.Config{}, err
+	}
+	if cfg, ok := scopedConfig(ctx, alias); ok {
+		return cfg, nil
+	}
+	cfg, err := c.registry.Resolve(alias)
+	if err != nil {
+		return aws.Config{}, err
+	}
+	if err := registerScopedConfig(ctx, alias, c, cfg); err != nil {
+		return aws.Config{}, err
+	}
+	if scoped, ok := scopedConfig(ctx, alias); ok {
+		return scoped, nil
+	}
+	return cfg, nil
+}
+
+func (c *LocalAuthClient) RefreshCredentials(_ restate.Context, accountAlias string) (aws.Config, error) {
+	alias, err := c.localAlias(accountAlias)
+	if err != nil {
+		return aws.Config{}, err
+	}
+	return c.registry.Resolve(alias)
 }
 
 func (c *LocalAuthClient) GetAccountIdentity(ctx restate.Context, accountAlias string) (AccountIdentity, error) {
-	alias := strings.TrimSpace(accountAlias)
-	if alias == "" {
-		alias = "default"
+	alias, err := c.localAlias(accountAlias)
+	if err != nil {
+		return AccountIdentity{}, err
 	}
 	cfg, err := c.registry.Resolve(alias)
 	if err != nil {
@@ -117,22 +167,28 @@ func (c *LocalAuthClient) GetAccountIdentity(ctx restate.Context, accountAlias s
 	return AccountIdentity{Alias: alias, AccountID: accountID}, nil
 }
 
-// buildAWSConfig reconstructs an aws.Config from a CredentialResponse.
-// For resolved credential strings (static/role sources) it installs a static
-// credentials provider. For default-chain credentials it lets the AWS default
-// chain (env, shared config, IMDS) resolve credentials directly — the
-// response carries no usable key material in that case. If EndpointURL is
-// set (Moto), configures BaseEndpoint for local development.
+func (c *LocalAuthClient) localAlias(accountAlias string) (string, error) {
+	account, err := c.registry.Lookup(strings.TrimSpace(accountAlias))
+	if err != nil {
+		return "", err
+	}
+	return account.Name, nil
+}
+
+// buildAWSConfig reconstructs an aws.Config from a CredentialResponse. Every
+// response carries a resolved credential snapshot, including default-chain
+// sources, so callers never consult a process-local default chain.
 func buildAWSConfig(creds CredentialResponse) (aws.Config, error) {
+	if strings.TrimSpace(creds.AccessKeyID) == "" || strings.TrimSpace(creds.SecretAccessKey) == "" {
+		return aws.Config{}, fmt.Errorf("auth: account %q returned incomplete credential material", creds.AccountID)
+	}
 	opts := []func(*awsconfig.LoadOptions) error{
 		awsconfig.WithRegion(creds.Region),
-	}
-	if creds.Source != SourceDefaultChain {
-		opts = append(opts, awsconfig.WithCredentialsProvider(
+		awsconfig.WithCredentialsProvider(
 			credentials.NewStaticCredentialsProvider(
 				creds.AccessKeyID, creds.SecretAccessKey, creds.SessionToken,
 			),
-		))
+		),
 	}
 
 	cfg, err := awsconfig.LoadDefaultConfig(context.Background(), opts...)
