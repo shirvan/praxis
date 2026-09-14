@@ -22,6 +22,7 @@ import (
 
 	restate "github.com/restatedev/sdk-go"
 
+	"github.com/shirvan/praxis/internal/core/dag"
 	"github.com/shirvan/praxis/internal/eventing"
 	"github.com/shirvan/praxis/pkg/types"
 )
@@ -89,6 +90,168 @@ func stateResourceOwner(state *DeploymentState, resource *ResourceState) eventin
 		ResourceName: resource.Name,
 		ResourceKind: resource.Kind,
 	}
+}
+
+// pendingRemovalsForPlan derives the omitted resources from the state held by
+// this exclusive object. It deliberately carries already-pending removals over
+// a failed re-apply so a retry cannot discard the only record of a provider
+// resource and its ownership claim.
+func pendingRemovalsForPlan(existing *DeploymentState, desired []PlanResource, removeMissing bool) []PendingRemoval {
+	if existing == nil {
+		return nil
+	}
+
+	active := make(map[string]bool, len(desired))
+	for i := range desired {
+		identity, err := eventing.ResourceIdentityKey(desired[i].Kind, desired[i].Key)
+		if err == nil {
+			active[identity] = true
+		}
+	}
+
+	byIdentity := make(map[string]PendingRemoval, len(existing.PendingRemovals)+len(existing.Resources))
+	for i := range existing.PendingRemovals {
+		pending := existing.PendingRemovals[i]
+		identity, err := eventing.ResourceIdentityKey(pending.Resource.Kind, pending.Resource.Key)
+		if err != nil || active[identity] {
+			// A reintroduced identity is adopted by the incoming generation's
+			// claim, so it must no longer be removed.
+			continue
+		}
+		byIdentity[identity] = pending
+	}
+	if removeMissing {
+		desiredByName := make(map[string]PlanResource, len(desired))
+		for i := range desired {
+			desiredByName[desired[i].Name] = desired[i]
+		}
+		for _, name := range sortedResourceNames(existing.Resources) {
+			resource := existing.Resources[name]
+			if resource == nil {
+				continue
+			}
+			if replacement, ok := desiredByName[name]; ok && replacement.Kind == resource.Kind && replacement.Key == resource.Key {
+				continue
+			}
+			identity, err := eventing.ResourceIdentityKey(resource.Kind, resource.Key)
+			if err != nil || active[identity] {
+				continue
+			}
+			byIdentity[identity] = PendingRemoval{
+				Resource: cloneResourceState(*resource),
+				Owner:    stateResourceOwner(existing, resource),
+				Orphan:   shouldOrphanRemovedResource(resource),
+			}
+		}
+	}
+	return orderPendingRemovals(byIdentity)
+}
+
+func shouldOrphanRemovedResource(resource *ResourceState) bool {
+	if resource == nil {
+		return false
+	}
+	if resource.Lifecycle != nil && resource.Lifecycle.DeletionPolicy == types.DeletionPolicyOrphan {
+		return true
+	}
+	switch resource.Status {
+	case types.DeploymentResourcePending, types.DeploymentResourceDeleted, types.DeploymentResourceOrphaned:
+		return true
+	default:
+		return false
+	}
+}
+
+func cloneResourceState(resource ResourceState) ResourceState {
+	resource.DependsOn = append([]string(nil), resource.DependsOn...)
+	resource.Conditions = append([]types.Condition(nil), resource.Conditions...)
+	resource.Lifecycle = cloneLifecyclePolicy(resource.Lifecycle)
+	return resource
+}
+
+func cloneLifecyclePolicy(input *types.LifecyclePolicy) *types.LifecyclePolicy {
+	if input == nil {
+		return nil
+	}
+	cloned := *input
+	cloned.IgnoreChanges = append([]string(nil), input.IgnoreChanges...)
+	if input.Retry != nil {
+		retry := *input.Retry
+		if input.Retry.MaxRetries != nil {
+			value := *input.Retry.MaxRetries
+			retry.MaxRetries = &value
+		}
+		cloned.Retry = &retry
+	}
+	if input.Timeouts != nil {
+		timeouts := *input.Timeouts
+		cloned.Timeouts = &timeouts
+	}
+	if input.Wait != nil {
+		wait := *input.Wait
+		if input.Wait.Enabled != nil {
+			value := *input.Wait.Enabled
+			wait.Enabled = &value
+		}
+		cloned.Wait = &wait
+	}
+	if input.Recovery != nil {
+		recovery := *input.Recovery
+		cloned.Recovery = &recovery
+	}
+	return &cloned
+}
+
+// orderPendingRemovals deletes dependents before their dependencies. The
+// fallback is deterministic for malformed historical dependency data; plan
+// validation prevents that path for newly accepted plans.
+func orderPendingRemovals(byIdentity map[string]PendingRemoval) []PendingRemoval {
+	if len(byIdentity) == 0 {
+		return nil
+	}
+	byNodeID := make(map[string]PendingRemoval, len(byIdentity))
+	byGenerationAndName := make(map[string]string, len(byIdentity))
+	for identity, pending := range byIdentity {
+		nodeID := pendingRemovalNodeID(identity, pending)
+		byNodeID[nodeID] = pending
+		byGenerationAndName[pendingRemovalDependencyID(pending, pending.Resource.Name)] = nodeID
+	}
+	nodes := make([]*types.ResourceNode, 0, len(byNodeID))
+	for nodeID, pending := range byNodeID {
+		dependencies := make([]string, 0, len(pending.Resource.DependsOn))
+		for _, dependency := range pending.Resource.DependsOn {
+			if dependencyNodeID, ok := byGenerationAndName[pendingRemovalDependencyID(pending, dependency)]; ok {
+				dependencies = append(dependencies, dependencyNodeID)
+			}
+		}
+		nodes = append(nodes, &types.ResourceNode{Name: nodeID, Kind: pending.Resource.Kind, Key: pending.Resource.Key, Dependencies: dependencies})
+	}
+	graph, err := dag.NewGraph(nodes)
+	if err == nil {
+		ordered := make([]PendingRemoval, 0, len(byNodeID))
+		for _, nodeID := range graph.ReverseTopo() {
+			ordered = append(ordered, byNodeID[nodeID])
+		}
+		return ordered
+	}
+	nodeIDs := make([]string, 0, len(byNodeID))
+	for nodeID := range byNodeID {
+		nodeIDs = append(nodeIDs, nodeID)
+	}
+	sort.Sort(sort.Reverse(sort.StringSlice(nodeIDs)))
+	ordered := make([]PendingRemoval, 0, len(nodeIDs))
+	for _, nodeID := range nodeIDs {
+		ordered = append(ordered, byNodeID[nodeID])
+	}
+	return ordered
+}
+
+func pendingRemovalNodeID(identity string, pending PendingRemoval) string {
+	return fmt.Sprintf("%s\x00%s", pendingRemovalDependencyID(pending, pending.Resource.Name), identity)
+}
+
+func pendingRemovalDependencyID(pending PendingRemoval, name string) string {
+	return fmt.Sprintf("%s\x00%d\x00%s", pending.Owner.StreamKey, pending.Owner.Generation, name)
 }
 
 func (DeploymentStateObj) InitDeployment(ctx restate.ObjectContext, plan DeploymentPlan) (int64, error) {
@@ -187,18 +350,26 @@ func (DeploymentStateObj) InitDeployment(ctx restate.ObjectContext, plan Deploym
 		}
 	}
 
+	pendingRemovals := pendingRemovalsForPlan(existing, plan.Resources, plan.RemoveMissing)
+	if plan.OrphanRemoved {
+		for i := range pendingRemovals {
+			pendingRemovals[i].Orphan = true
+		}
+	}
+
 	state := &DeploymentState{
-		Key:          restate.Key(ctx),
-		Account:      plan.Account,
-		AccountID:    plan.AccountID,
-		Workspace:    plan.Workspace,
-		Status:       types.DeploymentPending,
-		TemplatePath: plan.TemplatePath,
-		Resources:    resources,
-		Outputs:      make(map[string]map[string]any, len(plan.Resources)),
-		Generation:   generation,
-		CreatedAt:    plan.CreatedAt,
-		UpdatedAt:    plan.CreatedAt,
+		Key:             restate.Key(ctx),
+		Account:         plan.Account,
+		AccountID:       plan.AccountID,
+		Workspace:       plan.Workspace,
+		Status:          types.DeploymentPending,
+		TemplatePath:    plan.TemplatePath,
+		Resources:       resources,
+		PendingRemovals: pendingRemovals,
+		Outputs:         make(map[string]map[string]any, len(plan.Resources)),
+		Generation:      generation,
+		CreatedAt:       plan.CreatedAt,
+		UpdatedAt:       plan.CreatedAt,
 	}
 	restate.Set(ctx, "state", state)
 
@@ -222,41 +393,6 @@ func (DeploymentStateObj) InitDeployment(ctx restate.ObjectContext, plan Deploym
 	}
 	restate.Set(ctx, "history", history)
 
-	// Release stale claims from the previous generation. Conditional release
-	// prevents an old deployment snapshot from clearing a claim transferred to
-	// another owner.
-	activeKeys := make(map[string]bool, len(plan.Resources))
-	for i := range plan.Resources {
-		resource := plan.Resources[i]
-		identityKey, err := eventing.ResourceIdentityKey(resource.Kind, resource.Key)
-		if err != nil {
-			return 0, err
-		}
-		activeKeys[identityKey] = true
-	}
-	// Clean up stale resource-event-owner mappings from the previous generation.
-	// If a resource was removed from the template between re-applies, its owner
-	// mapping must be deleted to prevent phantom drift events. Iterate in
-	// sorted order: each delete is a journaled call, and Go map order is
-	// random per run, which would break Restate replay.
-	if existing != nil {
-		for _, name := range sortedResourceNames(existing.Resources) {
-			resource := existing.Resources[name]
-			if resource == nil {
-				continue
-			}
-			identityKey, err := eventing.ResourceIdentityKey(resource.Kind, resource.Key)
-			if err != nil {
-				return 0, err
-			}
-			if activeKeys[identityKey] {
-				continue
-			}
-			if err := releaseResourceOwner(ctx, stateResourceOwner(existing, resource)); err != nil {
-				return 0, err
-			}
-		}
-	}
 	return generation, nil
 }
 
@@ -435,6 +571,74 @@ func (DeploymentStateObj) RequestCancel(ctx restate.ObjectContext, _ restate.Voi
 	state.UpdatedAt = now
 	restate.Set(ctx, "state", state)
 	return nil
+}
+
+// BeginDelete starts a distinct delete operation. It consumes an apply
+// cancellation only while atomically moving to Deleting, so the delete workflow
+// does not mistake a completed apply cancellation for a request to cancel the
+// delete itself. A later RequestCancel while Deleting remains a real delete
+// cancellation and is observed by the workflow.
+func (DeploymentStateObj) BeginDelete(ctx restate.ObjectContext, request BeginDeleteRequest) (*DeploymentState, error) {
+	state, err := restate.Get[*DeploymentState](ctx, "state")
+	if err != nil {
+		return nil, err
+	}
+	if state == nil {
+		return nil, restate.TerminalError(fmt.Errorf("deployment %q not found", restate.Key(ctx)), 404)
+	}
+	if request.Generation <= 0 || request.Generation != state.Generation {
+		return nil, restate.TerminalError(fmt.Errorf("deployment %q changed from generation %d before delete could begin", restate.Key(ctx), request.Generation), 409)
+	}
+	switch state.Status {
+	case types.DeploymentComplete, types.DeploymentFailed, types.DeploymentCancelled, types.DeploymentDeleted:
+	default:
+		return nil, restate.TerminalError(fmt.Errorf("deployment %q is %s; delete cannot begin until the current operation is terminal", restate.Key(ctx), state.Status), 409)
+	}
+	state.Status = types.DeploymentDeleting
+	state.Error = ""
+	state.Cancelled = false
+	state.Approval = nil
+	state.UpdatedAt = request.UpdatedAt
+	restate.Set(ctx, "state", state)
+	return state, nil
+}
+
+// CompletePendingRemoval releases the prior generation's claim only after the
+// workflow has completed its provider delete or orphan state clear. Keeping
+// this mutation inside DeploymentStateObj makes retries safe and prevents a
+// failed removal from becoming an unowned, unrecoverable resource.
+func (DeploymentStateObj) CompletePendingRemoval(ctx restate.ObjectContext, completed PendingRemoval) error {
+	state, err := restate.Get[*DeploymentState](ctx, "state")
+	if err != nil {
+		return err
+	}
+	if state == nil {
+		return restate.TerminalError(fmt.Errorf("deployment %q not found", restate.Key(ctx)), 404)
+	}
+	index := -1
+	for i := range state.PendingRemovals {
+		if state.PendingRemovals[i].Owner == completed.Owner {
+			index = i
+			break
+		}
+	}
+	if index < 0 {
+		return nil
+	}
+	if err := releaseResourceOwner(ctx, completed.Owner); err != nil {
+		return err
+	}
+	state.PendingRemovals = append(state.PendingRemovals[:index], state.PendingRemovals[index+1:]...)
+	now, err := currentTime(ctx)
+	if err != nil {
+		return err
+	}
+	state.UpdatedAt = now
+	restate.Set(ctx, "state", state)
+	if current := state.Resources[completed.Resource.Name]; current != nil {
+		return nil
+	}
+	return removeResourceIndex(ctx, state.Key, completed.Resource.Name)
 }
 
 // GetState returns the full durable deployment record.

@@ -1,10 +1,7 @@
 package command
 
 import (
-	"fmt"
 	"sort"
-
-	restate "github.com/restatedev/sdk-go"
 
 	"github.com/shirvan/praxis/internal/core/dag"
 	"github.com/shirvan/praxis/internal/core/orchestrator"
@@ -84,55 +81,6 @@ func missingDeploymentResources(existing *orchestrator.DeploymentState, desired 
 		ordered = append(ordered, missingByName[name])
 	}
 	return ordered
-}
-
-func (s *PraxisCommandService) cleanupMissingResources(
-	ctx restate.Context,
-	deploymentKey string,
-	resources []orchestrator.ResourceState,
-	orphanRemoved bool,
-) error {
-	for i := range resources {
-		resource := &resources[i]
-		if shouldDetachMissingResource(resource, orphanRemoved) {
-			if err := s.detachMissingResource(ctx, deploymentKey, resource.Name); err != nil {
-				return err
-			}
-			continue
-		}
-		if resource.Lifecycle != nil && resource.Lifecycle.PreventDestroy {
-			return restate.TerminalError(fmt.Errorf(
-				"resource %s has lifecycle.preventDestroy enabled; refusing to remove or replace it",
-				resource.Name,
-			), 409)
-		}
-
-		adapter, err := s.providers.Get(resource.Kind)
-		if err != nil {
-			return err
-		}
-		invocation, err := adapter.Delete(ctx, resource.Key)
-		if err != nil {
-			return fmt.Errorf("dispatch delete for removed resource %s: %w", resource.Name, err)
-		}
-		if err := invocation.Done(); err != nil {
-			return fmt.Errorf("delete removed resource %s: %w", resource.Name, err)
-		}
-		if err := s.detachMissingResource(ctx, deploymentKey, resource.Name); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func (s *PraxisCommandService) detachMissingResource(ctx restate.Context, deploymentKey, resourceName string) error {
-	_, err := restate.WithRequestType[string, *orchestrator.ResourceState](
-		restate.Object[*orchestrator.ResourceState](ctx, orchestrator.DeploymentStateServiceName, deploymentKey, "RemoveResource"),
-	).Request(resourceName)
-	if err != nil {
-		return fmt.Errorf("remove %q from deployment %q: %w", resourceName, deploymentKey, err)
-	}
-	return nil
 }
 
 func shouldDetachMissingResource(resource *orchestrator.ResourceState, orphanRemoved bool) bool {

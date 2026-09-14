@@ -485,6 +485,15 @@ func setDeploymentStatus(ctx restate.Context, deploymentKey string, update Statu
 	return err
 }
 
+// beginDeploymentDelete atomically switches an accepted deployment from an
+// apply terminal state into Deleting and consumes only the prior apply cancel
+// flag. Delete cancellation requested after this call remains durable.
+func beginDeploymentDelete(ctx restate.Context, deploymentKey string, request BeginDeleteRequest) (*DeploymentState, error) {
+	return restate.WithRequestType[BeginDeleteRequest, *DeploymentState](
+		restate.Object[*DeploymentState](ctx, DeploymentStateServiceName, deploymentKey, "BeginDelete"),
+	).Request(request)
+}
+
 // updateDeploymentResource sends a per-resource status update to the
 // DeploymentState Virtual Object.
 func updateDeploymentResource(ctx restate.Context, deploymentKey string, update ResourceUpdate) error {
@@ -500,6 +509,13 @@ func finalizeDeployment(ctx restate.Context, deploymentKey string, final Finaliz
 	_, err := restate.WithRequestType[FinalizeRequest, restate.Void](
 		restate.Object[restate.Void](ctx, DeploymentStateServiceName, deploymentKey, "Finalize"),
 	).Request(final)
+	return err
+}
+
+func completePendingRemoval(ctx restate.Context, deploymentKey string, removal PendingRemoval) error {
+	_, err := restate.WithRequestType[PendingRemoval, restate.Void](
+		restate.Object[restate.Void](ctx, DeploymentStateServiceName, deploymentKey, "CompletePendingRemoval"),
+	).Request(removal)
 	return err
 }
 

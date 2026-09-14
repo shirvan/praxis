@@ -90,6 +90,9 @@ func (w *DeploymentDeleteWorkflow) Run(ctx restate.WorkflowContext, req DeleteRe
 	if state == nil {
 		return DeploymentResult{}, restate.TerminalError(fmt.Errorf("deployment %q not found", req.DeploymentKey), 404)
 	}
+	if req.Generation <= 0 || req.Generation != state.Generation {
+		return DeploymentResult{}, restate.TerminalError(fmt.Errorf("deployment %q changed from generation %d before delete could begin", req.DeploymentKey, req.Generation), 409)
+	}
 
 	// If an apply workflow is still running, wait for it to settle before
 	// beginning teardown. The DeleteDeployment handler sends RequestCancel
@@ -111,6 +114,9 @@ func (w *DeploymentDeleteWorkflow) Run(ctx restate.WorkflowContext, req DeleteRe
 	drainMaxPolls := int(w.applyDrainBudget(state) / applyDrainInterval)
 	drainPolls := 0
 	for state.Status == types.DeploymentRunning || state.Status == types.DeploymentPending {
+		if req.Generation != state.Generation {
+			return DeploymentResult{}, restate.TerminalError(fmt.Errorf("deployment %q changed from generation %d while waiting to delete", req.DeploymentKey, req.Generation), 409)
+		}
 		if drainPolls >= drainMaxPolls {
 			// Apply workflow is presumed dead. Force the state out of the
 			// transient status so the delete can proceed safely.
@@ -152,14 +158,13 @@ func (w *DeploymentDeleteWorkflow) Run(ctx restate.WorkflowContext, req DeleteRe
 	if err != nil {
 		return DeploymentResult{}, err
 	}
-	if err := setDeploymentStatus(ctx, req.DeploymentKey, StatusUpdate{
-		Status:    types.DeploymentDeleting,
-		UpdatedAt: now,
-	}); err != nil {
+	state, err = beginDeploymentDelete(ctx, req.DeploymentKey, BeginDeleteRequest{
+		Generation: req.Generation,
+		UpdatedAt:  now,
+	})
+	if err != nil {
 		return DeploymentResult{}, err
 	}
-	state.Status = types.DeploymentDeleting
-	state.UpdatedAt = now
 	if err := upsertDeploymentSummary(ctx, deploymentSummaryFromState(state)); err != nil {
 		return DeploymentResult{}, err
 	}
@@ -168,6 +173,23 @@ func (w *DeploymentDeleteWorkflow) Run(ctx restate.WorkflowContext, req DeleteRe
 		return DeploymentResult{}, err
 	}
 	EmitDeploymentCloudEventBestEffort(ctx, startedEvent)
+
+	// Finish removals retained from a failed re-apply before deleting the active
+	// generation. These records carry the prior owner tuple, so release can only
+	// happen after the provider delete or orphan state clear succeeds.
+	if err := cleanupPendingRemovals(ctx, w.providers, req.DeploymentKey, state, req.Orphan, req.Force); err != nil {
+		failedAt, timeErr := currentTime(ctx)
+		if timeErr != nil {
+			return DeploymentResult{}, timeErr
+		}
+		message := fmt.Sprintf("remove pending resources: %v", err)
+		if finalizeErr := finalizeDeployment(ctx, req.DeploymentKey, FinalizeRequest{
+			Status: types.DeploymentFailed, Error: message, UpdatedAt: failedAt,
+		}); finalizeErr != nil {
+			return DeploymentResult{}, fmt.Errorf("%s; finalize failed deployment: %w", message, finalizeErr)
+		}
+		return DeploymentResult{Key: req.DeploymentKey, Status: types.DeploymentFailed, Error: message}, nil
+	}
 
 	exec := newExecutionState(resources)
 	exec.loadOutputs(state.Outputs)
@@ -223,6 +245,16 @@ func (w *DeploymentDeleteWorkflow) Run(ctx restate.WorkflowContext, req DeleteRe
 					deletionPolicy = resource.Lifecycle.DeletionPolicy
 				}
 				if deletionPolicy == types.DeletionPolicyOrphan {
+					adapter, err := w.providers.Get(resource.Kind)
+					if err != nil {
+						return DeploymentResult{}, err
+					}
+					// Orphaning preserves the provider resource but must erase the
+					// driver's desired state. ClearState also makes any already-sent
+					// reconcile invocation a no-op when it eventually arrives.
+					if err := clearProviderState(ctx, adapter, resource.Key); err != nil {
+						return DeploymentResult{}, fmt.Errorf("clear orphaned resource state for %s: %w", name, err)
+					}
 					conditions := orphanedConditions(exec.conditionsFor(name), loopNow, "resource orphaned by deletion policy")
 					exec.markOrphaned(name)
 					exec.setConditions(name, conditions)

@@ -205,6 +205,30 @@ func (w *DeploymentWorkflow) Run(ctx restate.WorkflowContext, plan DeploymentPla
 	}
 	EmitDeploymentCloudEventBestEffort(ctx, startedEvent)
 
+	// Omitted resources were accepted and durably reserved by InitDeployment.
+	// Clean them only after the approval gate and Running transition. A failure
+	// leaves their prior ownership and PendingRemoval records intact so a later
+	// apply or delete can safely resume cleanup.
+	if err := cleanupPendingRemovals(ctx, w.providers, plan.Key, state, false, false); err != nil {
+		failedAt, timeErr := currentTime(ctx)
+		if timeErr != nil {
+			return DeploymentResult{}, timeErr
+		}
+		message := fmt.Sprintf("remove omitted resources: %v", err)
+		if finalizeErr := finalizeDeployment(ctx, plan.Key, FinalizeRequest{
+			Status: types.DeploymentFailed, Error: message, UpdatedAt: failedAt,
+		}); finalizeErr != nil {
+			return DeploymentResult{}, fmt.Errorf("%s; finalize failed deployment: %w", message, finalizeErr)
+		}
+		state.Status = types.DeploymentFailed
+		state.Error = message
+		state.UpdatedAt = failedAt
+		if err := upsertDeploymentSummary(ctx, deploymentSummaryFromState(state)); err != nil {
+			return DeploymentResult{}, err
+		}
+		return DeploymentResult{Key: plan.Key, Status: types.DeploymentFailed, Error: message}, nil
+	}
+
 	// ---------------------------------------------------------------
 	// Phase 3: Prepare the DAG scheduler and execution state
 	// ---------------------------------------------------------------
@@ -327,43 +351,49 @@ func (w *DeploymentWorkflow) Run(ctx restate.WorkflowContext, plan DeploymentPla
 					}
 					if observeErr != nil {
 						ctx.Log().Warn("observe-before-act failed; falling back to provision", "resource", name, "kind", resource.Kind, "error", observeErr.Error())
-					} else if observeResult.Exists && observeResult.UpToDate {
-						conditions := readyConditions(exec.conditionsFor(name), loopNow, "resource already up to date")
-						exec.markReady(name, observeResult.Outputs)
-						exec.setConditions(name, conditions)
-						if err := updateDeploymentResource(ctx, plan.Key, ResourceUpdate{
-							Name:       name,
-							Status:     types.DeploymentResourceReady,
-							Outputs:    observeResult.Outputs,
-							Conditions: conditions,
-						}); err != nil {
-							return DeploymentResult{}, err
+					} else {
+						lifecycleMatches, lifecycleErr := provider.StoredLifecycleMatches(ctx, adapter, resource.Key, resource.Lifecycle)
+						if lifecycleErr != nil {
+							ctx.Log().Warn("observe lifecycle failed; falling back to provision", "resource", name, "kind", resource.Kind, "error", lifecycleErr.Error())
 						}
-						readyEvent, eventErr := NewResourceReadyEvent(plan.Key, plan.Workspace, state.Generation, time.Time{}, name, resource.Kind, observeResult.Outputs)
-						if eventErr != nil {
-							return DeploymentResult{}, eventErr
+						if observeResult.Exists && observeResult.UpToDate && lifecycleMatches {
+							conditions := readyConditions(exec.conditionsFor(name), loopNow, "resource already up to date")
+							exec.markReady(name, observeResult.Outputs)
+							exec.setConditions(name, conditions)
+							if err := updateDeploymentResource(ctx, plan.Key, ResourceUpdate{
+								Name:       name,
+								Status:     types.DeploymentResourceReady,
+								Outputs:    observeResult.Outputs,
+								Conditions: conditions,
+							}); err != nil {
+								return DeploymentResult{}, err
+							}
+							readyEvent, eventErr := NewResourceReadyEvent(plan.Key, plan.Workspace, state.Generation, time.Time{}, name, resource.Kind, observeResult.Outputs)
+							if eventErr != nil {
+								return DeploymentResult{}, eventErr
+							}
+							// resource.ready events are load-bearing: RollbackPlan is
+							// built exclusively from them (event_store.go), so a
+							// silently dropped ready event would orphan this resource
+							// in every future rollback. Must persist, not best-effort.
+							if err := EmitDeploymentCloudEvent(ctx, readyEvent); err != nil {
+								return DeploymentResult{}, err
+							}
+							if err := upsertResourceIndex(ctx, ResourceIndexEntry{
+								Kind:          resource.Kind,
+								Key:           resource.Key,
+								Account:       resource.Account,
+								AccountID:     resource.AccountID,
+								DeploymentKey: plan.Key,
+								ResourceName:  name,
+								Workspace:     plan.Workspace,
+								Status:        string(types.DeploymentResourceReady),
+								CreatedAt:     plan.CreatedAt,
+							}); err != nil {
+								return DeploymentResult{}, err
+							}
+							continue
 						}
-						// resource.ready events are load-bearing: RollbackPlan is
-						// built exclusively from them (event_store.go), so a
-						// silently dropped ready event would orphan this resource
-						// in every future rollback. Must persist, not best-effort.
-						if err := EmitDeploymentCloudEvent(ctx, readyEvent); err != nil {
-							return DeploymentResult{}, err
-						}
-						if err := upsertResourceIndex(ctx, ResourceIndexEntry{
-							Kind:          resource.Kind,
-							Key:           resource.Key,
-							Account:       resource.Account,
-							AccountID:     resource.AccountID,
-							DeploymentKey: plan.Key,
-							ResourceName:  name,
-							Workspace:     plan.Workspace,
-							Status:        string(types.DeploymentResourceReady),
-							CreatedAt:     plan.CreatedAt,
-						}); err != nil {
-							return DeploymentResult{}, err
-						}
-						continue
 					}
 				}
 
@@ -864,6 +894,60 @@ func (w *DeploymentWorkflow) Run(ctx restate.WorkflowContext, plan DeploymentPla
 	}
 
 	return exec.result(plan.Key, finalStatus, finalError), nil
+}
+
+// cleanupPendingRemovals completes the provider action recorded by
+// InitDeployment before releasing the prior generation's ownership claim. It
+// is deliberately synchronous and ordered: dependencies are deleted after the
+// resources that consume them, and every successful step is journaled.
+func cleanupPendingRemovals(
+	ctx restate.Context,
+	providers *provider.Registry,
+	deploymentKey string,
+	state *DeploymentState,
+	forceOrphan bool,
+	forceDelete bool,
+) error {
+	if state == nil || len(state.PendingRemovals) == 0 {
+		return nil
+	}
+	if providers == nil {
+		return fmt.Errorf("provider registry is unavailable while removing omitted resources")
+	}
+	for i := range state.PendingRemovals {
+		pending := state.PendingRemovals[i]
+		resource := pending.Resource
+		orphan := forceOrphan || pending.Orphan
+		adapter, err := providers.Get(resource.Kind)
+		if err != nil {
+			return err
+		}
+		if orphan {
+			if err := clearProviderState(ctx, adapter, resource.Key); err != nil {
+				return fmt.Errorf("clear orphaned resource state for %s: %w", resource.Name, err)
+			}
+		} else {
+			if resource.Lifecycle != nil && resource.Lifecycle.PreventDestroy && !forceDelete {
+				return restate.TerminalError(fmt.Errorf("resource %s has lifecycle.preventDestroy enabled; refusing to remove or replace it", resource.Name), 409)
+			}
+			invocation, err := adapter.Delete(ctx, resource.Key)
+			if err != nil {
+				return fmt.Errorf("dispatch delete for removed resource %s: %w", resource.Name, err)
+			}
+			if err := invocation.Done(); err != nil {
+				return fmt.Errorf("delete removed resource %s: %w", resource.Name, err)
+			}
+		}
+		if err := completePendingRemoval(ctx, deploymentKey, pending); err != nil {
+			return fmt.Errorf("complete removal of resource %s: %w", resource.Name, err)
+		}
+	}
+	return nil
+}
+
+func clearProviderState(ctx restate.Context, adapter provider.Adapter, key string) error {
+	_, err := restate.Object[restate.Void](ctx, adapter.ServiceName(), key, "ClearState").Request(restate.Void{})
+	return err
 }
 
 // recordApplyFailure handles a resource-level failure during the apply workflow.

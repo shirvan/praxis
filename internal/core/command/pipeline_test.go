@@ -43,6 +43,29 @@ func TestResolveTemplateSource_RejectsMissingTemplate(t *testing.T) {
 	require.Error(t, err)
 }
 
+func TestParseLifecycle_RejectsUnknownFieldsAtEveryLevel(t *testing.T) {
+	tests := []struct {
+		name string
+		raw  string
+	}{
+		{
+			name: "unknown top-level lifecycle field",
+			raw:  `{"lifecycle":{"reconcile":"auto","unexpected":true}}`,
+		},
+		{
+			name: "unknown nested timeout field",
+			raw:  `{"lifecycle":{"timeouts":{"create":"1m","unexpected":"1m"}}}`,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := parseLifecycle(json.RawMessage(tt.raw))
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "unknown field")
+		})
+	}
+}
+
 func TestDeriveDeploymentKey_SingleResource(t *testing.T) {
 	specs := map[string]json.RawMessage{
 		"bucket": json.RawMessage(`{"kind":"S3Bucket","metadata":{"name":"assets-prod"},"spec":{"region":"us-east-1"}}`),

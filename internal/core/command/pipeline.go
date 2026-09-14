@@ -31,8 +31,10 @@
 package command
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"maps"
 	"sort"
 	"strings"
@@ -362,8 +364,23 @@ func (s *PraxisCommandService) submitPlanResources(
 		}
 	}
 
+	// Validate --replace resource names exist in the plan.
+	if len(forceReplace) > 0 {
+		planNames := make(map[string]bool, len(planResources))
+		for i := range planResources {
+			planNames[planResources[i].Name] = true
+		}
+		for _, name := range forceReplace {
+			if !planNames[name] {
+				return "", "", restate.TerminalError(
+					fmt.Errorf("--replace resource %q does not exist in the deployment", name), 400)
+			}
+		}
+	}
+
 	// Guard: prevent submitting a new deployment while a delete is in progress.
-	// The user must wait for deletion to complete first.
+	// InitDeployment repeats this guard under the deployment object's exclusive
+	// lock, so this read is only a fast user-facing check.
 	existingState, err := restate.Object[*orchestrator.DeploymentState](
 		ctx, orchestrator.DeploymentStateServiceName, deploymentKey, "GetState",
 	).Request(restate.Void{})
@@ -380,20 +397,6 @@ func (s *PraxisCommandService) submitPlanResources(
 				deploymentKey,
 			), 409)
 		}
-		if removeMissing {
-			removed := missingDeploymentResources(existingState, planResources)
-			if len(removed) > 0 {
-				if requiresApproval {
-					return "", "", restate.TerminalError(fmt.Errorf(
-						"protected workspace re-apply would remove or replace %d existing resource(s) before approval; this alpha path is disabled, use an explicitly approved deployment delete or retain the existing identities",
-						len(removed),
-					), 409)
-				}
-				if err := s.cleanupMissingResources(ctx, deploymentKey, removed, orphanRemoved); err != nil {
-					return "", "", err
-				}
-			}
-		}
 	}
 
 	// Capture the current timestamp inside restate.Run so it is journaled.
@@ -403,20 +406,6 @@ func (s *PraxisCommandService) submitPlanResources(
 	})
 	if err != nil {
 		return "", "", err
-	}
-
-	// Validate --replace resource names exist in the plan.
-	if len(forceReplace) > 0 {
-		planNames := make(map[string]bool, len(planResources))
-		for i := range planResources {
-			planNames[planResources[i].Name] = true
-		}
-		for _, name := range forceReplace {
-			if !planNames[name] {
-				return "", "", restate.TerminalError(
-					fmt.Errorf("--replace resource %q does not exist in the deployment", name), 400)
-			}
-		}
 	}
 
 	retryConfig := (*orchestrator.RetryConfig)(nil)
@@ -442,6 +431,8 @@ func (s *PraxisCommandService) submitPlanResources(
 		MaxParallelism:   maxParallelism,
 		RetryConfig:      retryConfig,
 		RequiresApproval: requiresApproval,
+		RemoveMissing:    removeMissing,
+		OrphanRemoved:    orphanRemoved,
 	}
 
 	// Initialize the durable DeploymentStateObj. This is the central
@@ -961,15 +952,24 @@ func resourceKind(raw json.RawMessage) (string, error) {
 // document. Returns nil if the resource does not declare lifecycle rules.
 func parseLifecycle(raw json.RawMessage) (*types.LifecyclePolicy, error) {
 	var doc struct {
-		Lifecycle *types.LifecyclePolicy `json:"lifecycle"`
+		Lifecycle json.RawMessage `json:"lifecycle"`
 	}
 	if err := json.Unmarshal(raw, &doc); err != nil {
 		return nil, fmt.Errorf("decode lifecycle: %w", err)
 	}
-	if doc.Lifecycle == nil {
+	if len(doc.Lifecycle) == 0 || string(doc.Lifecycle) == "null" {
 		return nil, nil
 	}
-	normalized := types.NormalizeLifecyclePolicy(doc.Lifecycle)
+	decoder := json.NewDecoder(bytes.NewReader(doc.Lifecycle))
+	decoder.DisallowUnknownFields()
+	var lifecycle types.LifecyclePolicy
+	if err := decoder.Decode(&lifecycle); err != nil {
+		return nil, fmt.Errorf("decode lifecycle: %w", err)
+	}
+	if err := decoder.Decode(&struct{}{}); err != io.EOF {
+		return nil, fmt.Errorf("decode lifecycle: unexpected trailing JSON")
+	}
+	normalized := types.NormalizeLifecyclePolicy(&lifecycle)
 	if err := types.ValidateLifecyclePolicy(normalized); err != nil {
 		return nil, err
 	}

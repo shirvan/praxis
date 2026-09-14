@@ -298,3 +298,87 @@ func TestDeploymentInit_ClaimsIdentityAcrossDeploymentsAndAccounts(t *testing.T)
 	).Request(ctx, planC)
 	require.NoError(t, err)
 }
+
+func TestDeploymentInit_PreservesPendingRemovalAcrossFailedReapply(t *testing.T) {
+	env := restatetest.Start(t,
+		restate.Reflect(ResourceEventOwnerObj{}),
+		restate.Reflect(DeploymentStateObj{}),
+	)
+	client := env.Ingress()
+	ctx := t.Context()
+	createdAt := time.Now().UTC()
+
+	old := PlanResource{
+		Name: "bucket", Kind: "S3Bucket", DriverService: "S3Bucket",
+		Account: "prod", AccountID: "123456789012", Key: "123456789012~old-bucket",
+		Spec: json.RawMessage(`{"apiVersion":"praxis.io/alpha","kind":"S3Bucket","metadata":{"name":"old-bucket"},"spec":{"region":"us-east-1","bucketName":"old-bucket"}}`),
+	}
+	current := old
+	current.Key = "123456789012~current-bucket"
+	current.Spec = json.RawMessage(`{"apiVersion":"praxis.io/alpha","kind":"S3Bucket","metadata":{"name":"current-bucket"},"spec":{"region":"us-east-1","bucketName":"current-bucket"}}`)
+
+	init := func(plan DeploymentPlan) int64 {
+		generation, err := ingress.Object[DeploymentPlan, int64](client, DeploymentStateServiceName, "removal-retry", "InitDeployment").Request(ctx, plan)
+		require.NoError(t, err)
+		return generation
+	}
+	finalizeFailed := func() {
+		_, err := ingress.Object[FinalizeRequest, restate.Void](client, DeploymentStateServiceName, "removal-retry", "Finalize").Request(ctx, FinalizeRequest{Status: types.DeploymentFailed, UpdatedAt: time.Now().UTC()})
+		require.NoError(t, err)
+	}
+
+	require.Equal(t, int64(1), init(DeploymentPlan{Key: "removal-retry", Account: "prod", AccountID: "123456789012", Resources: []PlanResource{old}, CreatedAt: createdAt}))
+	finalizeFailed()
+	require.Equal(t, int64(2), init(DeploymentPlan{Key: "removal-retry", Account: "prod", AccountID: "123456789012", Resources: []PlanResource{current}, RemoveMissing: true, OrphanRemoved: true, CreatedAt: createdAt.Add(time.Second)}))
+
+	state, err := ingress.Object[restate.Void, *DeploymentState](client, DeploymentStateServiceName, "removal-retry", "GetState").Request(ctx, restate.Void{})
+	require.NoError(t, err)
+	require.Len(t, state.PendingRemovals, 1)
+	assert.Equal(t, old.Key, state.PendingRemovals[0].Resource.Key)
+	assert.Equal(t, int64(1), state.PendingRemovals[0].Owner.Generation)
+	assert.True(t, state.PendingRemovals[0].Orphan)
+
+	oldIdentity, err := eventing.ResourceIdentityKey(old.Kind, old.Key)
+	require.NoError(t, err)
+	owner, err := ingress.Object[restate.Void, *eventing.ResourceEventOwner](client, eventing.ResourceEventOwnerServiceName, oldIdentity, "Get").Request(ctx, restate.Void{})
+	require.NoError(t, err)
+	require.NotNil(t, owner, "failed cleanup must retain the old ownership claim")
+
+	finalizeFailed()
+	require.Equal(t, int64(3), init(DeploymentPlan{Key: "removal-retry", Account: "prod", AccountID: "123456789012", Resources: []PlanResource{current}, RemoveMissing: true, CreatedAt: createdAt.Add(2 * time.Second)}))
+	state, err = ingress.Object[restate.Void, *DeploymentState](client, DeploymentStateServiceName, "removal-retry", "GetState").Request(ctx, restate.Void{})
+	require.NoError(t, err)
+	require.Len(t, state.PendingRemovals, 1, "failed cleanup must survive a later re-apply")
+	assert.Equal(t, old.Key, state.PendingRemovals[0].Resource.Key)
+	assert.Equal(t, int64(1), state.PendingRemovals[0].Owner.Generation)
+}
+
+func TestDeploymentBeginDelete_ConsumesOnlyApplyCancellation(t *testing.T) {
+	env := restatetest.Start(t, restate.Reflect(ResourceEventOwnerObj{}), restate.Reflect(DeploymentStateObj{}))
+	client := env.Ingress()
+	ctx := t.Context()
+	plan := DeploymentPlan{
+		Key: "delete-cancel", Account: "prod", AccountID: "123456789012", CreatedAt: time.Now().UTC(),
+		Resources: []PlanResource{{
+			Name: "bucket", Kind: "S3Bucket", DriverService: "S3Bucket", Account: "prod", AccountID: "123456789012", Key: "123456789012~delete-cancel",
+			Spec: json.RawMessage(`{"apiVersion":"praxis.io/alpha","kind":"S3Bucket","metadata":{"name":"delete-cancel"},"spec":{"region":"us-east-1","bucketName":"delete-cancel"}}`),
+		}},
+	}
+	_, err := ingress.Object[DeploymentPlan, int64](client, DeploymentStateServiceName, "delete-cancel", "InitDeployment").Request(ctx, plan)
+	require.NoError(t, err)
+	_, err = ingress.Object[restate.Void, restate.Void](client, DeploymentStateServiceName, "delete-cancel", "RequestCancel").Request(ctx, restate.Void{})
+	require.NoError(t, err)
+	_, err = ingress.Object[FinalizeRequest, restate.Void](client, DeploymentStateServiceName, "delete-cancel", "Finalize").Request(ctx, FinalizeRequest{Status: types.DeploymentCancelled, UpdatedAt: time.Now().UTC()})
+	require.NoError(t, err)
+
+	state, err := ingress.Object[BeginDeleteRequest, *DeploymentState](client, DeploymentStateServiceName, "delete-cancel", "BeginDelete").Request(ctx, BeginDeleteRequest{Generation: 1, UpdatedAt: time.Now().UTC()})
+	require.NoError(t, err)
+	assert.Equal(t, types.DeploymentDeleting, state.Status)
+	assert.False(t, state.Cancelled)
+
+	_, err = ingress.Object[restate.Void, restate.Void](client, DeploymentStateServiceName, "delete-cancel", "RequestCancel").Request(ctx, restate.Void{})
+	require.NoError(t, err)
+	cancelled, err := ingress.Object[restate.Void, bool](client, DeploymentStateServiceName, "delete-cancel", "IsCancelled").Request(ctx, restate.Void{})
+	require.NoError(t, err)
+	assert.True(t, cancelled, "a cancellation after BeginDelete must still cancel the delete operation")
+}

@@ -32,7 +32,11 @@ func ObserveStoredState(ctx restate.Context, adapter Adapter, key string, desire
 	if err != nil {
 		return ObserveResult{}, fmt.Errorf("observe status: %w", err)
 	}
-	if status.Status == "" || status.Status == types.StatusPending || status.Status == types.StatusDeleted {
+	// Only a healthy, successfully provisioned driver state can satisfy an
+	// apply without invoking Provision. Error and in-progress states may retain
+	// old inputs and outputs, but treating them as current would hide a failed
+	// resource behind a green deployment result.
+	if status.Status != types.StatusReady {
 		return ObserveResult{Exists: false}, nil
 	}
 
@@ -54,6 +58,22 @@ func ObserveStoredState(ctx restate.Context, adapter Adapter, key string, desire
 		UpToDate: reflect.DeepEqual(stripControlFields(storedInputs), stripControlFields(desiredComparable)),
 		Outputs:  outputs,
 	}, nil
+}
+
+// StoredLifecycleMatches verifies the lifecycle fields persisted by the
+// generic driver. Observe-before-act compares desired spec separately; this
+// check ensures a lifecycle-only change still reaches Provision instead of
+// being skipped by that spec comparison.
+func StoredLifecycleMatches(ctx restate.Context, adapter Adapter, key string, lifecycle *types.LifecyclePolicy) (bool, error) {
+	status, err := restate.Object[types.StatusResponse](ctx, adapter.ServiceName(), key, "GetStatus").Request(restate.Void{})
+	if err != nil {
+		return false, fmt.Errorf("observe lifecycle status: %w", err)
+	}
+	if status.Status != types.StatusReady {
+		return false, nil
+	}
+	desired := types.NormalizeLifecyclePolicy(lifecycle)
+	return status.Reconcile == desired.Reconcile && reflect.DeepEqual(status.IgnoreChanges, desired.IgnoreChanges), nil
 }
 
 func fetchJSONMap(ctx restate.Context, serviceName, key, handler string) (map[string]any, error) {

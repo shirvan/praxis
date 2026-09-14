@@ -151,6 +151,16 @@ type DeploymentPlan struct {
 	// submit time from the target workspace's Protected flag.
 	RequiresApproval bool `json:"requiresApproval,omitempty"`
 
+	// RemoveMissing records that this apply owns removal of resources omitted
+	// from the previous accepted generation. The actual removal set is computed
+	// under DeploymentStateObj's exclusive lock and stored in PendingRemovals.
+	RemoveMissing bool `json:"removeMissing,omitempty"`
+
+	// OrphanRemoved makes omitted resources relinquish Praxis management while
+	// retaining the provider resource. Their driver state is still cleared so a
+	// delayed reconcile cannot recreate the old desired state.
+	OrphanRemoved bool `json:"orphanRemoved,omitempty"`
+
 	// MaxParallelism limits the number of concurrent resource operations.
 	// Zero means unlimited.
 	MaxParallelism int `json:"maxParallelism,omitempty"`
@@ -248,13 +258,17 @@ type DeploymentState struct {
 	Status       types.DeploymentStatus    `json:"status"`
 	TemplatePath string                    `json:"templatePath,omitempty"`
 	Resources    map[string]*ResourceState `json:"resources"`
-	Outputs      map[string]map[string]any `json:"outputs"`
-	Error        string                    `json:"error,omitempty"`
-	Cancelled    bool                      `json:"cancelled,omitempty"`
-	Approval     *ApprovalGate             `json:"approval,omitempty"`
-	Generation   int64                     `json:"generation"`
-	CreatedAt    time.Time                 `json:"createdAt"`
-	UpdatedAt    time.Time                 `json:"updatedAt"`
+	// PendingRemovals are resources accepted for removal by this generation but
+	// not yet cleaned up. They retain the prior ownership tuple until the
+	// workflow completes the provider action, making failures recoverable.
+	PendingRemovals []PendingRemoval          `json:"pendingRemovals,omitempty"`
+	Outputs         map[string]map[string]any `json:"outputs"`
+	Error           string                    `json:"error,omitempty"`
+	Cancelled       bool                      `json:"cancelled,omitempty"`
+	Approval        *ApprovalGate             `json:"approval,omitempty"`
+	Generation      int64                     `json:"generation"`
+	CreatedAt       time.Time                 `json:"createdAt"`
+	UpdatedAt       time.Time                 `json:"updatedAt"`
 }
 
 // ResourceState is the deployment-scoped view of one resource during
@@ -275,6 +289,15 @@ type ResourceState struct {
 	RecoveryStartedAt *time.Time                     `json:"recoveryStartedAt,omitempty"`
 	RecoveryDeadline  *time.Time                     `json:"recoveryDeadline,omitempty"`
 	RecoveryAttempts  int                            `json:"recoveryAttempts,omitempty"`
+}
+
+// PendingRemoval retains enough information to safely finish a removal after a
+// failed or retried apply. Owner is the claim held by the prior generation and
+// must only be released after the provider action (or orphan state clear).
+type PendingRemoval struct {
+	Resource ResourceState               `json:"resource"`
+	Owner    eventing.ResourceEventOwner `json:"owner"`
+	Orphan   bool                        `json:"orphan,omitempty"`
 }
 
 // DeploymentResult is the final workflow output returned from both apply and
@@ -303,6 +326,13 @@ type StatusUpdate struct {
 	Status    types.DeploymentStatus `json:"status"`
 	Error     string                 `json:"error,omitempty"`
 	UpdatedAt time.Time              `json:"updatedAt"`
+}
+
+// BeginDeleteRequest binds a delete operation to the generation inspected by
+// the command handler before it was dispatched asynchronously.
+type BeginDeleteRequest struct {
+	Generation int64     `json:"generation"`
+	UpdatedAt  time.Time `json:"updatedAt"`
 }
 
 // FinalizeRequest records a terminal deployment state.
@@ -349,6 +379,10 @@ type TransferredResource struct {
 // DeleteRequest is the input payload accepted by DeploymentDeleteWorkflow.Run.
 type DeleteRequest struct {
 	DeploymentKey string `json:"deploymentKey"`
+
+	// Generation is the deployment generation inspected by the command handler.
+	// It prevents a delayed delete workflow from changing a newer apply.
+	Generation int64 `json:"generation"`
 
 	// Force overrides lifecycle.preventDestroy protection on resources.
 	Force bool `json:"force,omitempty"`

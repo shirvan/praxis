@@ -44,6 +44,8 @@ func DeploymentStateDefinition(opts ...restate.ServiceDefinitionOption) restate.
 		"AwaitApproval",
 		"UpdateResource",
 		"Finalize",
+		"BeginDelete",
+		"CompletePendingRemoval",
 		"RequestCancel",
 		"HandleExternalDelete",
 		"TransferResource",
