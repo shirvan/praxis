@@ -29,13 +29,15 @@ func newGenericLambdaLayerDriverWithFactory(auth authservice.AuthClient, factory
 	ops := &genericOperations{auth: auth, apiFactory: factory}
 	return kernel.MustNew(kernel.Descriptor[LambdaLayerSpec, LambdaLayerOutputs, ObservedState]{ServiceName: ServiceName, Capabilities: kernel.Capabilities{Declared: true, Import: true, ObservedMode: true, Delete: true}, Operations: ops,
 		Prepare: func(ctx restate.ObjectContext, spec LambdaLayerSpec) (LambdaLayerSpec, error) {
-			_, region, err := ops.apiForAccount(ctx, spec.Account)
+			_, region, err := ops.apiForAccount(ctx, spec.Account, spec.Region)
 			if err != nil {
 				return LambdaLayerSpec{}, drivers.ClassifyCredentialError(err)
 			}
 			spec = applyDefaults(spec)
 			if spec.Region == "" {
-				spec.Region = region
+				if spec.Region == "" {
+					spec.Region = region
+				}
 			}
 			spec.ManagedKey = restate.Key(ctx)
 			return spec, nil
@@ -50,6 +52,9 @@ func newGenericLambdaLayerDriverWithFactory(auth authservice.AuthClient, factory
 		DesiredFromObserved: func(ref types.ImportRef, observed ObservedState) LambdaLayerSpec {
 			spec := specFromObserved(observed)
 			spec.Account = ref.Account
+			if ref.Region != "" {
+				spec.Region = ref.Region
+			}
 			return spec
 		},
 		OutputsFromObserved: func(observed ObservedState, _ LambdaLayerOutputs) LambdaLayerOutputs {
@@ -68,7 +73,7 @@ func (o *genericOperations) Observe(ctx restate.ObjectContext, desired LambdaLay
 	if name == "" {
 		return kernel.Observation[ObservedState]{}, nil
 	}
-	api, _, err := o.apiForAccount(ctx, desired.Account)
+	api, _, err := o.apiForAccount(ctx, desired.Account, desired.Region)
 	if err != nil {
 		return kernel.Observation[ObservedState]{}, drivers.ClassifyCredentialError(err)
 	}
@@ -79,7 +84,7 @@ func (o *genericOperations) Observe(ctx restate.ObjectContext, desired LambdaLay
 	return result, err
 }
 func (o *genericOperations) Create(ctx restate.ObjectContext, desired LambdaLayerSpec) (kernel.CreateResult[LambdaLayerOutputs], error) {
-	api, _, err := o.apiForAccount(ctx, desired.Account)
+	api, _, err := o.apiForAccount(ctx, desired.Account, desired.Region)
 	if err != nil {
 		return kernel.CreateResult[LambdaLayerOutputs]{}, drivers.ClassifyCredentialError(err)
 	}
@@ -94,7 +99,7 @@ func (o *genericOperations) ConvergeProvisionChange(ctx restate.ObjectContext, p
 	if !layerContentChanged(previous.Code, next.Code) && !layerMetadataChanged(previous, next) {
 		return currentOutputs, nil
 	}
-	api, _, err := o.apiForAccount(ctx, next.Account)
+	api, _, err := o.apiForAccount(ctx, next.Account, next.Region)
 	if err != nil {
 		return currentOutputs, drivers.ClassifyCredentialError(err)
 	}
@@ -106,7 +111,7 @@ func (o *genericOperations) Converge(ctx restate.ObjectContext, desired LambdaLa
 		return currentOutputs, drivers.ReplacementRequired(fmt.Errorf("layerName is immutable; delete and reprovision the layer"))
 	}
 	if observed.expectedVersion != 0 && observed.Version != observed.expectedVersion {
-		api, _, err := o.apiForAccount(ctx, desired.Account)
+		api, _, err := o.apiForAccount(ctx, desired.Account, desired.Region)
 		if err != nil {
 			return currentOutputs, drivers.ClassifyCredentialError(err)
 		}
@@ -117,7 +122,7 @@ func (o *genericOperations) Converge(ctx restate.ObjectContext, desired LambdaLa
 	if normalizePermissions(desiredPerms).Public == normalizePermissions(observed.Permissions).Public && sortedSlicesEqual(normalizePermissions(desiredPerms).AccountIds, normalizePermissions(observed.Permissions).AccountIds) {
 		return currentOutputs, nil
 	}
-	api, _, err := o.apiForAccount(ctx, desired.Account)
+	api, _, err := o.apiForAccount(ctx, desired.Account, desired.Region)
 	if err != nil {
 		return currentOutputs, drivers.ClassifyCredentialError(err)
 	}
@@ -183,7 +188,7 @@ func (o *genericOperations) Delete(ctx restate.ObjectContext, desired LambdaLaye
 	if name == "" {
 		return nil
 	}
-	api, _, err := o.apiForAccount(ctx, desired.Account)
+	api, _, err := o.apiForAccount(ctx, desired.Account, desired.Region)
 	if err != nil {
 		return drivers.ClassifyCredentialError(err)
 	}
@@ -205,7 +210,7 @@ func (o *genericOperations) Delete(ctx restate.ObjectContext, desired LambdaLaye
 	return err
 }
 func (o *genericOperations) Import(ctx restate.ObjectContext, ref types.ImportRef) (kernel.Observation[ObservedState], error) {
-	api, _, err := o.apiForAccount(ctx, ref.Account)
+	api, _, err := o.apiForAccount(ctx, ref.Account, ref.Region)
 	if err != nil {
 		return kernel.Observation[ObservedState]{}, drivers.ClassifyCredentialError(err)
 	}
@@ -223,11 +228,11 @@ func observeLayer(ctx restate.ObjectContext, api LayerAPI, name string) (kernel.
 		return kernel.Observation[ObservedState]{Exists: true, Value: observed}, nil
 	}, classifyLayerObserve)
 }
-func (o *genericOperations) apiForAccount(ctx restate.Context, account string) (LayerAPI, string, error) {
+func (o *genericOperations) apiForAccount(ctx restate.Context, account string, region string) (LayerAPI, string, error) {
 	if o == nil || o.auth == nil || o.apiFactory == nil {
 		return nil, "", fmt.Errorf("lambda layer driver is not configured")
 	}
-	cfg, err := o.auth.GetCredentials(ctx, account)
+	cfg, err := authservice.ResolveAWSConfig(ctx, o.auth, account, region)
 	if err != nil {
 		return nil, "", fmt.Errorf("resolve Lambda layer account %q: %w", account, err)
 	}

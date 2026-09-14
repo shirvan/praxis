@@ -43,16 +43,15 @@ func newGenericALBDriverWithFactory(auth authservice.AuthClient, factory func(aw
 		Capabilities: kernel.Capabilities{Declared: true, Import: true, ObservedMode: true, Delete: true},
 		Operations:   ops,
 		Prepare: func(ctx restate.ObjectContext, spec ALBSpec) (ALBSpec, error) {
-			_, region, err := ops.apiForAccount(ctx, spec.Account)
+			_, region, err := ops.apiForAccount(ctx, spec.Account, spec.Region)
 			if err != nil {
 				return ALBSpec{}, drivers.ClassifyCredentialError(err)
 			}
 			spec = applyDefaults(spec)
 			if spec.Region == "" {
-				spec.Region = region
-			}
-			if region != "" && spec.Region != region {
-				return ALBSpec{}, restate.TerminalError(fmt.Errorf("region %q does not match account region %q", spec.Region, region), 400)
+				if spec.Region == "" {
+					spec.Region = region
+				}
 			}
 			spec.ManagedKey = restate.Key(ctx)
 			spec.Tags = drivers.FilterPraxisTags(spec.Tags)
@@ -62,6 +61,9 @@ func newGenericALBDriverWithFactory(auth authservice.AuthClient, factory func(aw
 		DesiredFromObserved: func(ref types.ImportRef, observed ObservedState) ALBSpec {
 			spec := specFromObserved(observed)
 			spec.Account = ref.Account
+			if ref.Region != "" {
+				spec.Region = ref.Region
+			}
 			spec.Region = observed.Region
 			return spec
 		},
@@ -72,7 +74,7 @@ func newGenericALBDriverWithFactory(auth authservice.AuthClient, factory func(aw
 }
 
 func (o *genericOperations) Observe(ctx restate.ObjectContext, desired ALBSpec, outputs ALBOutputs) (kernel.Observation[ObservedState], error) {
-	api, region, err := o.apiForAccount(ctx, desired.Account)
+	api, region, err := o.apiForAccount(ctx, desired.Account, desired.Region)
 	if err != nil {
 		return kernel.Observation[ObservedState]{}, drivers.ClassifyCredentialError(err)
 	}
@@ -98,7 +100,7 @@ func (o *genericOperations) Observe(ctx restate.ObjectContext, desired ALBSpec, 
 }
 
 func (o *genericOperations) Create(ctx restate.ObjectContext, desired ALBSpec) (kernel.CreateResult[ALBOutputs], error) {
-	api, _, err := o.apiForAccount(ctx, desired.Account)
+	api, _, err := o.apiForAccount(ctx, desired.Account, desired.Region)
 	if err != nil {
 		return kernel.CreateResult[ALBOutputs]{}, drivers.ClassifyCredentialError(err)
 	}
@@ -128,7 +130,7 @@ func (o *genericOperations) Converge(ctx restate.ObjectContext, desired ALBSpec,
 	if hasImmutableChange(desired, observed) {
 		return currentOutputs, drivers.ReplacementRequired(fmt.Errorf("ALB %q has immutable changes (name or scheme); delete and reprovision it", observed.Name))
 	}
-	api, _, err := o.apiForAccount(ctx, desired.Account)
+	api, _, err := o.apiForAccount(ctx, desired.Account, desired.Region)
 	if err != nil {
 		return currentOutputs, drivers.ClassifyCredentialError(err)
 	}
@@ -168,7 +170,7 @@ func (o *genericOperations) Delete(ctx restate.ObjectContext, desired ALBSpec, o
 	if outputs.LoadBalancerArn == "" {
 		return nil
 	}
-	api, _, err := o.apiForAccount(ctx, desired.Account)
+	api, _, err := o.apiForAccount(ctx, desired.Account, desired.Region)
 	if err != nil {
 		return drivers.ClassifyCredentialError(err)
 	}
@@ -196,7 +198,7 @@ func (o *genericOperations) Delete(ctx restate.ObjectContext, desired ALBSpec, o
 }
 
 func (o *genericOperations) Import(ctx restate.ObjectContext, ref types.ImportRef) (kernel.Observation[ObservedState], error) {
-	api, region, err := o.apiForAccount(ctx, ref.Account)
+	api, region, err := o.apiForAccount(ctx, ref.Account, ref.Region)
 	if err != nil {
 		return kernel.Observation[ObservedState]{}, drivers.ClassifyCredentialError(err)
 	}
@@ -242,11 +244,11 @@ func runALBMutation(ctx restate.ObjectContext, operation func(restate.RunContext
 	return err
 }
 
-func (o *genericOperations) apiForAccount(ctx restate.Context, account string) (ALBAPI, string, error) {
+func (o *genericOperations) apiForAccount(ctx restate.Context, account string, region string) (ALBAPI, string, error) {
 	if o == nil || o.auth == nil || o.apiFactory == nil {
 		return nil, "", fmt.Errorf("ALB driver is not configured with an auth client")
 	}
-	cfg, err := o.auth.GetCredentials(ctx, account)
+	cfg, err := authservice.ResolveAWSConfig(ctx, o.auth, account, region)
 	if err != nil {
 		return nil, "", fmt.Errorf("resolve ALB account %q: %w", account, err)
 	}

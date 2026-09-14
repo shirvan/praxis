@@ -44,12 +44,14 @@ func NewGenericKMSKeyDriverWithFactory(auth authservice.AuthClient, factory func
 		},
 		Operations: ops,
 		Prepare: func(ctx restate.ObjectContext, spec KMSKeySpec) (KMSKeySpec, error) {
-			_, region, err := ops.apiForAccount(ctx, spec.Account)
+			_, region, err := ops.apiForAccount(ctx, spec.Account, spec.Region)
 			if err != nil {
 				return KMSKeySpec{}, drivers.ClassifyCredentialError(err)
 			}
 			spec = applyDefaults(spec)
-			spec.Region = region
+			if spec.Region == "" {
+				spec.Region = region
+			}
 			spec.ManagedKey = restate.Key(ctx)
 			return spec, nil
 		},
@@ -58,6 +60,9 @@ func NewGenericKMSKeyDriverWithFactory(auth authservice.AuthClient, factory func
 			name := strings.TrimPrefix(strings.TrimSpace(ref.ResourceID), aliasPrefix)
 			spec := specFromObserved(name, observed)
 			spec.Account = ref.Account
+			if ref.Region != "" {
+				spec.Region = ref.Region
+			}
 			return spec
 		},
 		OutputsFromObserved: func(observed ObservedState, _ KMSKeyOutputs) KMSKeyOutputs {
@@ -76,7 +81,7 @@ func (o *kernelOperations) Observe(ctx restate.ObjectContext, desired KMSKeySpec
 	if alias == "" {
 		return kernel.Observation[ObservedState]{}, nil
 	}
-	api, _, err := o.apiForAccount(ctx, desired.Account)
+	api, _, err := o.apiForAccount(ctx, desired.Account, desired.Region)
 	if err != nil {
 		return kernel.Observation[ObservedState]{}, drivers.ClassifyCredentialError(err)
 	}
@@ -85,7 +90,7 @@ func (o *kernelOperations) Observe(ctx restate.ObjectContext, desired KMSKeySpec
 }
 
 func (o *kernelOperations) Create(ctx restate.ObjectContext, desired KMSKeySpec) (kernel.CreateResult[KMSKeyOutputs], error) {
-	api, _, err := o.apiForAccount(ctx, desired.Account)
+	api, _, err := o.apiForAccount(ctx, desired.Account, desired.Region)
 	if err != nil {
 		return kernel.CreateResult[KMSKeyOutputs]{}, drivers.ClassifyCredentialError(err)
 	}
@@ -126,7 +131,7 @@ func (o *kernelOperations) ConvergeProvisionChange(_ restate.ObjectContext, prev
 }
 
 func (o *kernelOperations) Converge(ctx restate.ObjectContext, desired KMSKeySpec, observed ObservedState, currentOutputs KMSKeyOutputs) (KMSKeyOutputs, error) {
-	api, _, err := o.apiForAccount(ctx, desired.Account)
+	api, _, err := o.apiForAccount(ctx, desired.Account, desired.Region)
 	if err != nil {
 		return currentOutputs, drivers.ClassifyCredentialError(err)
 	}
@@ -137,7 +142,7 @@ func (o *kernelOperations) Delete(ctx restate.ObjectContext, desired KMSKeySpec,
 	if outputs.KeyID == "" {
 		return nil
 	}
-	api, _, err := o.apiForAccount(ctx, desired.Account)
+	api, _, err := o.apiForAccount(ctx, desired.Account, desired.Region)
 	if err != nil {
 		return drivers.ClassifyCredentialError(err)
 	}
@@ -160,7 +165,7 @@ func (o *kernelOperations) Delete(ctx restate.ObjectContext, desired KMSKeySpec,
 }
 
 func (o *kernelOperations) Import(ctx restate.ObjectContext, ref types.ImportRef) (kernel.Observation[ObservedState], error) {
-	api, _, err := o.apiForAccount(ctx, ref.Account)
+	api, _, err := o.apiForAccount(ctx, ref.Account, ref.Region)
 	if err != nil {
 		return kernel.Observation[ObservedState]{}, drivers.ClassifyCredentialError(err)
 	}
@@ -209,11 +214,11 @@ func (o *kernelOperations) convergeMutableFields(ctx restate.ObjectContext, api 
 	return nil
 }
 
-func (o *kernelOperations) apiForAccount(ctx restate.ObjectContext, account string) (KMSKeyAPI, string, error) {
+func (o *kernelOperations) apiForAccount(ctx restate.ObjectContext, account string, region string) (KMSKeyAPI, string, error) {
 	if o == nil || o.auth == nil || o.apiFactory == nil {
 		return nil, "", fmt.Errorf("KMSKey driver is not configured with an auth registry")
 	}
-	cfg, err := o.auth.GetCredentials(ctx, account)
+	cfg, err := authservice.ResolveAWSConfig(ctx, o.auth, account, region)
 	if err != nil {
 		return nil, "", fmt.Errorf("resolve KMSKey account %q: %w", account, err)
 	}

@@ -28,6 +28,8 @@ func ecrLifecyclePolicyDescriptor() GenericDescriptor[ecrpolicy.ECRLifecyclePoli
 		Kind:  ecrpolicy.ServiceName,
 		Scope: KeyScopeCustom,
 
+		RegionFromSpec: func(spec ecrpolicy.ECRLifecyclePolicySpec) string { return spec.Region },
+
 		DecodeSpec: func(spec json.RawMessage, _ string) (ecrpolicy.ECRLifecyclePolicySpec, error) {
 			var parsed ecrpolicy.ECRLifecyclePolicySpec
 			if err := json.Unmarshal(spec, &parsed); err != nil {

@@ -17,6 +17,7 @@ import (
 	"github.com/shirvan/praxis/internal/core/auth"
 	"github.com/shirvan/praxis/internal/core/authservice"
 	"github.com/shirvan/praxis/internal/drivers/drivertest"
+	"github.com/shirvan/praxis/internal/eventing"
 	restatetest "github.com/shirvan/praxis/internal/restatetest"
 	"github.com/shirvan/praxis/pkg/types"
 )
@@ -101,6 +102,11 @@ func (f *statefulS3API) setEncryption(algorithm string) {
 	f.observed.EncryptionAlgo = algorithm
 }
 
+type s3DriftSink struct{}
+
+func (s3DriftSink) ServiceName() string                                            { return eventing.ResourceEventBridgeServiceName }
+func (s3DriftSink) ReportDrift(restate.Context, eventing.DriftReportRequest) error { return nil }
+
 func setupGenericS3(t *testing.T, api S3API) *ingress.Client {
 	t.Helper()
 	t.Setenv("PRAXIS_ACCOUNT_NAME", "test")
@@ -112,7 +118,7 @@ func setupGenericS3(t *testing.T, api S3API) *ingress.Client {
 		authservice.NewLocalAuthClient(auth.LoadFromEnv()),
 		func(aws.Config) S3API { return api },
 	)
-	return restatetest.Start(t, restate.Reflect(driver)).Ingress()
+	return restatetest.Start(t, restate.Reflect(driver), restate.Reflect(s3DriftSink{})).Ingress()
 }
 
 func provisionS3(t *testing.T, client *ingress.Client, key string, spec S3BucketSpec, lifecycle types.LifecyclePolicy) (S3BucketOutputs, error) {
@@ -150,6 +156,21 @@ func TestGenericS3ObservedImportLifecycle(t *testing.T) {
 		Client: client, ServiceName: ServiceName, Key: "existing",
 		Ref: types.ImportRef{ResourceID: "existing", Account: "test"}, Snapshot: api.snapshot,
 	})
+}
+
+func TestGenericS3ImportWithoutExplicitRegionRetainsObservedBucketRegion(t *testing.T) {
+	api := &statefulS3API{observed: ObservedState{
+		BucketName: "existing", Region: "us-west-2", VersioningStatus: "Enabled", EncryptionAlgo: "AES256",
+	}}
+	client := setupGenericS3(t, api)
+
+	_, err := ingress.Object[types.ImportRef, S3BucketOutputs](client, ServiceName, "existing-import", "Import").Request(
+		t.Context(), types.ImportRef{ResourceID: "existing", Account: "test"},
+	)
+	require.NoError(t, err)
+	inputs, err := ingress.Object[restate.Void, S3BucketSpec](client, ServiceName, "existing-import", "GetInputs").Request(t.Context(), restate.Void{})
+	require.NoError(t, err)
+	assert.Equal(t, "us-west-2", inputs.Region)
 }
 
 func TestGenericS3RejectsImmutableIdentityAndRetainsInputs(t *testing.T) {

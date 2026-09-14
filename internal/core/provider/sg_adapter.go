@@ -23,6 +23,8 @@ func securityGroupDescriptor() GenericDescriptor[sg.SecurityGroupSpec, sg.Securi
 	return GenericDescriptor[sg.SecurityGroupSpec, sg.SecurityGroupOutputs, sg.ObservedState]{
 		Kind:  sg.ServiceName,
 		Scope: KeyScopeCustom,
+
+		RegionFromSpec: func(spec sg.SecurityGroupSpec) string { return spec.Region },
 		DecodeSpec: func(raw json.RawMessage, _ string) (sg.SecurityGroupSpec, error) {
 			var spec sg.SecurityGroupSpec
 			if err := json.Unmarshal(raw, &spec); err != nil {

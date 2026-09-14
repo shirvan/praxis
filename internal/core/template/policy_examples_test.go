@@ -332,7 +332,7 @@ func networkTemplate(acl string, dns bool, sshCIDR string) string {
 		kind: "SecurityGroup"
 		metadata: {name: "access", labels: {}}
 		spec: {
-			groupName: "access", description: "restricted access", vpcId: "vpc-abc123", tags: {}
+			region: "us-east-1", groupName: "access", description: "restricted access", vpcId: "vpc-abc123", tags: {}
 			ingressRules: [
 				{protocol: "tcp", fromPort: 22, toPort: 22, cidrBlock: "` + sshCIDR + `"},
 				{protocol: "tcp", fromPort: 443, toPort: 443, cidrBlock: "0.0.0.0/0"},
@@ -360,7 +360,7 @@ func securityGroupTemplate(protocol string, fromPort, toPort int, cidr string) s
 	kind: "SecurityGroup"
 	metadata: {name: "access", labels: {}}
 	spec: {
-		groupName: "access", description: "restricted access", vpcId: "vpc-abc123", tags: {}
+		region: "us-east-1", groupName: "access", description: "restricted access", vpcId: "vpc-abc123", tags: {}
 		ingressRules: [{protocol: "` + protocol + `", fromPort: ` + intString(fromPort) + `, toPort: ` + intString(toPort) + `, cidrBlock: "` + cidr + `"}]
 	}
 }`

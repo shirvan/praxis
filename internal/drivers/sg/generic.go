@@ -50,7 +50,7 @@ func newGenericSecurityGroupDriverWithFactory(auth authservice.AuthClient, facto
 		},
 		Operations: ops,
 		Prepare: func(ctx restate.ObjectContext, spec SecurityGroupSpec) (SecurityGroupSpec, error) {
-			if _, _, err := ops.apiForAccount(ctx, spec.Account); err != nil {
+			if _, _, err := ops.apiForAccount(ctx, spec.Account, spec.Region); err != nil {
 				return SecurityGroupSpec{}, drivers.ClassifyCredentialError(err)
 			}
 			spec = applyDefaults(spec)
@@ -61,6 +61,9 @@ func newGenericSecurityGroupDriverWithFactory(auth authservice.AuthClient, facto
 		DesiredFromObserved: func(ref types.ImportRef, observed ObservedState) SecurityGroupSpec {
 			spec := specFromObserved(observed)
 			spec.Account = ref.Account
+			if ref.Region != "" {
+				spec.Region = ref.Region
+			}
 			return spec
 		},
 		OutputsFromObserved: func(observed ObservedState, seed SecurityGroupOutputs) SecurityGroupOutputs {
@@ -82,7 +85,7 @@ func newGenericSecurityGroupDriverWithFactory(auth authservice.AuthClient, facto
 }
 
 func (o *kernelOperations) Observe(ctx restate.ObjectContext, desired SecurityGroupSpec, outputs SecurityGroupOutputs) (kernel.Observation[ObservedState], error) {
-	api, region, err := o.apiForAccount(ctx, desired.Account)
+	api, region, err := o.apiForAccount(ctx, desired.Account, desired.Region)
 	if err != nil {
 		return kernel.Observation[ObservedState]{}, drivers.ClassifyCredentialError(err)
 	}
@@ -93,7 +96,7 @@ func (o *kernelOperations) Observe(ctx restate.ObjectContext, desired SecurityGr
 }
 
 func (o *kernelOperations) Create(ctx restate.ObjectContext, desired SecurityGroupSpec) (kernel.CreateResult[SecurityGroupOutputs], error) {
-	api, region, err := o.apiForAccount(ctx, desired.Account)
+	api, region, err := o.apiForAccount(ctx, desired.Account, desired.Region)
 	if err != nil {
 		return kernel.CreateResult[SecurityGroupOutputs]{}, drivers.ClassifyCredentialError(err)
 	}
@@ -140,7 +143,7 @@ func (o *kernelOperations) Converge(ctx restate.ObjectContext, desired SecurityG
 	if err := immutableIdentityError(desired, observed); err != nil {
 		return currentOutputs, drivers.ReplacementRequired(err)
 	}
-	api, _, err := o.apiForAccount(ctx, desired.Account)
+	api, _, err := o.apiForAccount(ctx, desired.Account, desired.Region)
 	if err != nil {
 		return currentOutputs, drivers.ClassifyCredentialError(err)
 	}
@@ -161,7 +164,7 @@ func (o *kernelOperations) Delete(ctx restate.ObjectContext, desired SecurityGro
 	if outputs.GroupId == "" {
 		return nil
 	}
-	api, _, err := o.apiForAccount(ctx, desired.Account)
+	api, _, err := o.apiForAccount(ctx, desired.Account, desired.Region)
 	if err != nil {
 		return drivers.ClassifyCredentialError(err)
 	}
@@ -176,7 +179,7 @@ func (o *kernelOperations) Delete(ctx restate.ObjectContext, desired SecurityGro
 }
 
 func (o *kernelOperations) Import(ctx restate.ObjectContext, ref types.ImportRef) (kernel.Observation[ObservedState], error) {
-	api, region, err := o.apiForAccount(ctx, ref.Account)
+	api, region, err := o.apiForAccount(ctx, ref.Account, ref.Region)
 	if err != nil {
 		return kernel.Observation[ObservedState]{}, drivers.ClassifyCredentialError(err)
 	}
@@ -267,11 +270,11 @@ func (o *kernelOperations) applyRuleDiff(ctx restate.ObjectContext, api SGAPI, g
 	return nil
 }
 
-func (o *kernelOperations) apiForAccount(ctx restate.ObjectContext, account string) (SGAPI, string, error) {
+func (o *kernelOperations) apiForAccount(ctx restate.ObjectContext, account string, region string) (SGAPI, string, error) {
 	if o == nil || o.auth == nil || o.apiFactory == nil {
 		return nil, "", fmt.Errorf("SecurityGroup driver is not configured with an auth registry")
 	}
-	cfg, err := o.auth.GetCredentials(ctx, account)
+	cfg, err := authservice.ResolveAWSConfig(ctx, o.auth, account, region)
 	if err != nil {
 		return nil, "", fmt.Errorf("resolve SecurityGroup account %q: %w", account, err)
 	}
@@ -321,7 +324,7 @@ func classifyMutation(err error) error {
 
 func specFromObserved(observed ObservedState) SecurityGroupSpec {
 	spec := SecurityGroupSpec{
-		GroupName: observed.GroupName, Description: observed.Description, VpcId: observed.VpcId,
+		Region: observed.Region, GroupName: observed.GroupName, Description: observed.Description, VpcId: observed.VpcId,
 		Tags: drivers.FilterPraxisTags(observed.Tags),
 	}
 	for _, rule := range observed.IngressRules {
@@ -385,6 +388,9 @@ func immutableIdentityError(desired SecurityGroupSpec, observed ObservedState) e
 }
 
 func validateSpec(spec SecurityGroupSpec) error {
+	if spec.Region == "" {
+		return fmt.Errorf("region is required")
+	}
 	if spec.GroupName == "" {
 		return fmt.Errorf("groupName is required")
 	}

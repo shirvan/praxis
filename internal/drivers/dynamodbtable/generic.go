@@ -46,12 +46,14 @@ func NewGenericDynamoDBTableDriverWithFactory(auth authservice.AuthClient, facto
 		},
 		Operations: ops,
 		Prepare: func(ctx restate.ObjectContext, spec DynamoDBTableSpec) (DynamoDBTableSpec, error) {
-			_, region, err := ops.apiForAccount(ctx, spec.Account)
+			_, region, err := ops.apiForAccount(ctx, spec.Account, spec.Region)
 			if err != nil {
 				return DynamoDBTableSpec{}, drivers.ClassifyCredentialError(err)
 			}
 			spec = applyDefaults(spec)
-			spec.Region = region
+			if spec.Region == "" {
+				spec.Region = region
+			}
 			spec.ManagedKey = restate.Key(ctx)
 			return spec, nil
 		},
@@ -59,6 +61,9 @@ func NewGenericDynamoDBTableDriverWithFactory(auth authservice.AuthClient, facto
 		DesiredFromObserved: func(ref types.ImportRef, observed ObservedState) DynamoDBTableSpec {
 			spec := specFromObserved(observed)
 			spec.Account = ref.Account
+			if ref.Region != "" {
+				spec.Region = ref.Region
+			}
 			return spec
 		},
 		OutputsFromObserved: func(observed ObservedState, _ DynamoDBTableOutputs) DynamoDBTableOutputs {
@@ -77,7 +82,7 @@ func (o *genericTableOperations) Observe(ctx restate.ObjectContext, desired Dyna
 	if name == "" {
 		return kernel.Observation[ObservedState]{}, nil
 	}
-	api, _, err := o.apiForAccount(ctx, desired.Account)
+	api, _, err := o.apiForAccount(ctx, desired.Account, desired.Region)
 	if err != nil {
 		return kernel.Observation[ObservedState]{}, drivers.ClassifyCredentialError(err)
 	}
@@ -86,7 +91,7 @@ func (o *genericTableOperations) Observe(ctx restate.ObjectContext, desired Dyna
 }
 
 func (o *genericTableOperations) Create(ctx restate.ObjectContext, desired DynamoDBTableSpec) (kernel.CreateResult[DynamoDBTableOutputs], error) {
-	api, _, err := o.apiForAccount(ctx, desired.Account)
+	api, _, err := o.apiForAccount(ctx, desired.Account, desired.Region)
 	if err != nil {
 		return kernel.CreateResult[DynamoDBTableOutputs]{}, drivers.ClassifyCredentialError(err)
 	}
@@ -128,7 +133,7 @@ func (o *genericTableOperations) ConvergeProvisionChange(_ restate.ObjectContext
 }
 
 func (o *genericTableOperations) Converge(ctx restate.ObjectContext, desired DynamoDBTableSpec, observed ObservedState, currentOutputs DynamoDBTableOutputs) (DynamoDBTableOutputs, error) {
-	api, _, err := o.apiForAccount(ctx, desired.Account)
+	api, _, err := o.apiForAccount(ctx, desired.Account, desired.Region)
 	if err != nil {
 		return currentOutputs, drivers.ClassifyCredentialError(err)
 	}
@@ -145,7 +150,7 @@ func (o *genericTableOperations) Delete(ctx restate.ObjectContext, desired Dynam
 	if outputs.Name == "" {
 		return nil
 	}
-	api, _, err := o.apiForAccount(ctx, desired.Account)
+	api, _, err := o.apiForAccount(ctx, desired.Account, desired.Region)
 	if err != nil {
 		return drivers.ClassifyCredentialError(err)
 	}
@@ -160,7 +165,7 @@ func (o *genericTableOperations) Delete(ctx restate.ObjectContext, desired Dynam
 }
 
 func (o *genericTableOperations) Import(ctx restate.ObjectContext, ref types.ImportRef) (kernel.Observation[ObservedState], error) {
-	api, _, err := o.apiForAccount(ctx, ref.Account)
+	api, _, err := o.apiForAccount(ctx, ref.Account, ref.Region)
 	if err != nil {
 		return kernel.Observation[ObservedState]{}, drivers.ClassifyCredentialError(err)
 	}
@@ -207,11 +212,11 @@ func (o *genericTableOperations) convergeMutableFields(ctx restate.ObjectContext
 	return nil
 }
 
-func (o *genericTableOperations) apiForAccount(ctx restate.ObjectContext, account string) (DynamoDBTableAPI, string, error) {
+func (o *genericTableOperations) apiForAccount(ctx restate.ObjectContext, account string, region string) (DynamoDBTableAPI, string, error) {
 	if o == nil || o.auth == nil || o.apiFactory == nil {
 		return nil, "", fmt.Errorf("DynamoDBTable driver is not configured with an auth registry")
 	}
-	cfg, err := o.auth.GetCredentials(ctx, account)
+	cfg, err := authservice.ResolveAWSConfig(ctx, o.auth, account, region)
 	if err != nil {
 		return nil, "", fmt.Errorf("resolve DynamoDBTable account %q: %w", account, err)
 	}

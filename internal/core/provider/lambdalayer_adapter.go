@@ -20,6 +20,8 @@ func lambdaLayerDescriptor() GenericDescriptor[lambdalayer.LambdaLayerSpec, lamb
 	return GenericDescriptor[lambdalayer.LambdaLayerSpec, lambdalayer.LambdaLayerOutputs, lambdalayer.ObservedState]{
 		Kind:  lambdalayer.ServiceName,
 		Scope: KeyScopeRegion,
+
+		RegionFromSpec: func(spec lambdalayer.LambdaLayerSpec) string { return spec.Region },
 		DecodeSpec: func(raw json.RawMessage, metadataName string) (lambdalayer.LambdaLayerSpec, error) {
 			var spec lambdalayer.LambdaLayerSpec
 			if err := json.Unmarshal(raw, &spec); err != nil {

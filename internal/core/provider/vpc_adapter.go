@@ -30,6 +30,8 @@ func vpcDescriptor() GenericDescriptor[vpc.VPCSpec, vpc.VPCOutputs, vpc.Observed
 		Kind:  vpc.ServiceName,
 		Scope: KeyScopeRegion,
 
+		RegionFromSpec: func(spec vpc.VPCSpec) string { return spec.Region },
+
 		DecodeSpec: func(rawSpec json.RawMessage, metadataName string) (vpc.VPCSpec, error) {
 			var spec vpc.VPCSpec
 			if err := json.Unmarshal(rawSpec, &spec); err != nil {

@@ -15,6 +15,7 @@ resources: webSG: {
 	kind:       "SecurityGroup"
 	metadata: name: "\(variables.name)-\(variables.environment)-sg"
 	spec: {
+		region: "us-east-1"
 		groupName:   "\(variables.name)-\(variables.environment)-sg"
 		description: "Web security group in an existing VPC"
 		vpcId:       "${data.existingVpc.outputs.vpcId}"

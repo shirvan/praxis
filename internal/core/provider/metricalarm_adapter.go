@@ -27,6 +27,8 @@ func metricAlarmDescriptor() GenericDescriptor[metricalarm.MetricAlarmSpec, metr
 		Kind:  metricalarm.ServiceName,
 		Scope: KeyScopeRegion,
 
+		RegionFromSpec: func(spec metricalarm.MetricAlarmSpec) string { return spec.Region },
+
 		DecodeSpec: func(spec json.RawMessage, metadataName string) (metricalarm.MetricAlarmSpec, error) {
 			var parsed metricalarm.MetricAlarmSpec
 			if err := json.Unmarshal(spec, &parsed); err != nil {

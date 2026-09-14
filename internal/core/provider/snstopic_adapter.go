@@ -27,6 +27,8 @@ func snsTopicDescriptor() GenericDescriptor[snstopic.SNSTopicSpec, snstopic.SNST
 		Kind:  snstopic.ServiceName,
 		Scope: KeyScopeRegion,
 
+		RegionFromSpec: func(spec snstopic.SNSTopicSpec) string { return spec.Region },
+
 		DecodeSpec: func(spec json.RawMessage, metadataName string) (snstopic.SNSTopicSpec, error) {
 			var parsed snstopic.SNSTopicSpec
 			if err := json.Unmarshal(spec, &parsed); err != nil {

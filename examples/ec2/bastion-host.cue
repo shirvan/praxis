@@ -38,6 +38,7 @@ resources: {
 		kind:       "SecurityGroup"
 		metadata: name: "\(variables.name)-\(variables.environment)-bastion-sg"
 		spec: {
+			region: "us-east-1"
 			groupName:   "\(variables.name)-\(variables.environment)-bastion-sg"
 			description: "Bastion host - SSH access from \(variables.allowedCidr)"
 			vpcId:       variables.vpcId

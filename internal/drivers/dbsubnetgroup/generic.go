@@ -38,7 +38,7 @@ func newGenericDBSubnetGroupDriverWithFactory(auth authservice.AuthClient, facto
 		},
 		Operations: ops,
 		Prepare: func(ctx restate.ObjectContext, spec DBSubnetGroupSpec) (DBSubnetGroupSpec, error) {
-			if _, _, err := ops.apiForAccount(ctx, spec.Account); err != nil {
+			if _, _, err := ops.apiForAccount(ctx, spec.Account, spec.Region); err != nil {
 				return DBSubnetGroupSpec{}, drivers.ClassifyCredentialError(err)
 			}
 			spec = applyDefaults(spec)
@@ -50,6 +50,9 @@ func newGenericDBSubnetGroupDriverWithFactory(auth authservice.AuthClient, facto
 		DesiredFromObserved: func(ref types.ImportRef, observed ObservedState) DBSubnetGroupSpec {
 			spec := specFromObserved(observed)
 			spec.Account = ref.Account
+			if ref.Region != "" {
+				spec.Region = ref.Region
+			}
 			spec.Region = observed.Region
 			return spec
 		},
@@ -62,7 +65,7 @@ func newGenericDBSubnetGroupDriverWithFactory(auth authservice.AuthClient, facto
 }
 
 func (o *genericOperations) Observe(ctx restate.ObjectContext, desired DBSubnetGroupSpec, outputs DBSubnetGroupOutputs) (kernel.Observation[ObservedState], error) {
-	api, _, err := o.apiForAccount(ctx, desired.Account)
+	api, _, err := o.apiForAccount(ctx, desired.Account, desired.Region)
 	if err != nil {
 		return kernel.Observation[ObservedState]{}, drivers.ClassifyCredentialError(err)
 	}
@@ -91,7 +94,7 @@ func (o *genericOperations) Observe(ctx restate.ObjectContext, desired DBSubnetG
 }
 
 func (o *genericOperations) Create(ctx restate.ObjectContext, desired DBSubnetGroupSpec) (kernel.CreateResult[DBSubnetGroupOutputs], error) {
-	api, _, err := o.apiForAccount(ctx, desired.Account)
+	api, _, err := o.apiForAccount(ctx, desired.Account, desired.Region)
 	if err != nil {
 		return kernel.CreateResult[DBSubnetGroupOutputs]{}, drivers.ClassifyCredentialError(err)
 	}
@@ -129,7 +132,7 @@ func (o *genericOperations) Converge(ctx restate.ObjectContext, desired DBSubnet
 			observed.GroupName, observed.ManagedKey, desired.ManagedKey,
 		), 409)
 	}
-	api, _, err := o.apiForAccount(ctx, desired.Account)
+	api, _, err := o.apiForAccount(ctx, desired.Account, desired.Region)
 	if err != nil {
 		return currentOutputs, drivers.ClassifyCredentialError(err)
 	}
@@ -155,7 +158,7 @@ func (o *genericOperations) Delete(ctx restate.ObjectContext, desired DBSubnetGr
 	if groupName == "" {
 		return nil
 	}
-	api, _, err := o.apiForAccount(ctx, desired.Account)
+	api, _, err := o.apiForAccount(ctx, desired.Account, desired.Region)
 	if err != nil {
 		return drivers.ClassifyCredentialError(err)
 	}
@@ -180,7 +183,7 @@ func (o *genericOperations) Delete(ctx restate.ObjectContext, desired DBSubnetGr
 }
 
 func (o *genericOperations) Import(ctx restate.ObjectContext, ref types.ImportRef) (kernel.Observation[ObservedState], error) {
-	api, region, err := o.apiForAccount(ctx, ref.Account)
+	api, region, err := o.apiForAccount(ctx, ref.Account, ref.Region)
 	if err != nil {
 		return kernel.Observation[ObservedState]{}, drivers.ClassifyCredentialError(err)
 	}
@@ -204,11 +207,11 @@ func observeDBSubnetGroup(ctx restate.ObjectContext, api DBSubnetGroupAPI, group
 	}, classifyDBSubnetGroupObserve)
 }
 
-func (o *genericOperations) apiForAccount(ctx restate.Context, account string) (DBSubnetGroupAPI, string, error) {
+func (o *genericOperations) apiForAccount(ctx restate.Context, account string, region string) (DBSubnetGroupAPI, string, error) {
 	if o == nil || o.auth == nil || o.apiFactory == nil {
 		return nil, "", fmt.Errorf("db subnet group driver is not configured")
 	}
-	cfg, err := o.auth.GetCredentials(ctx, account)
+	cfg, err := authservice.ResolveAWSConfig(ctx, o.auth, account, region)
 	if err != nil {
 		return nil, "", fmt.Errorf("resolve RDS account %q: %w", account, err)
 	}

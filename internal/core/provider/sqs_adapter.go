@@ -27,6 +27,8 @@ func sqsQueueDescriptor() GenericDescriptor[sqs.SQSQueueSpec, sqs.SQSQueueOutput
 		Kind:  sqs.ServiceName,
 		Scope: KeyScopeRegion,
 
+		RegionFromSpec: func(spec sqs.SQSQueueSpec) string { return spec.Region },
+
 		DecodeSpec: func(spec json.RawMessage, metadataName string) (sqs.SQSQueueSpec, error) {
 			var parsed sqs.SQSQueueSpec
 			if err := json.Unmarshal(spec, &parsed); err != nil {

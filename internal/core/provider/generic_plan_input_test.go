@@ -12,8 +12,11 @@ import (
 
 	"github.com/shirvan/praxis/internal/drivers/alb"
 	"github.com/shirvan/praxis/internal/drivers/dbparametergroup"
+	"github.com/shirvan/praxis/internal/drivers/ec2"
 	"github.com/shirvan/praxis/internal/drivers/lambdalayer"
 	"github.com/shirvan/praxis/internal/drivers/nlb"
+	"github.com/shirvan/praxis/internal/drivers/routetable"
+	"github.com/shirvan/praxis/internal/drivers/s3"
 	"github.com/shirvan/praxis/internal/drivers/sg"
 	"github.com/shirvan/praxis/internal/drivers/targetgroup"
 )
@@ -165,6 +168,13 @@ func TestSecurityGroupPlanIdentityRequiresVpcAndName(t *testing.T) {
 	identity, probe := descriptor.PlanIdentity(sg.SecurityGroupSpec{GroupName: "web", VpcId: "vpc-1"}, sg.SecurityGroupOutputs{})
 	assert.True(t, probe)
 	assert.Equal(t, "web", identity)
+}
+
+func TestRegionalDescriptorsSelectTheDesiredRegion(t *testing.T) {
+	assert.Equal(t, "eu-west-1", ec2Descriptor().RegionFromSpec(ec2.EC2InstanceSpec{Region: "eu-west-1"}))
+	assert.Equal(t, "ap-southeast-2", s3Descriptor().RegionFromSpec(s3.S3BucketSpec{Region: "ap-southeast-2"}))
+	assert.Equal(t, "us-east-2", securityGroupDescriptor().RegionFromSpec(sg.SecurityGroupSpec{Region: "us-east-2"}))
+	assert.Equal(t, "ca-central-1", routeTableDescriptor().RegionFromSpec(routetable.RouteTableSpec{Region: "ca-central-1"}))
 }
 
 func TestDBParameterGroupProbeReceivesDesiredType(t *testing.T) {

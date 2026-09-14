@@ -34,6 +34,8 @@ func acmCertificateDescriptor() GenericDescriptor[acmcert.ACMCertificateSpec, ac
 		Kind:  acmcert.ServiceName,
 		Scope: KeyScopeRegion,
 
+		RegionFromSpec: func(spec acmcert.ACMCertificateSpec) string { return spec.Region },
+
 		DecodeSpec: func(rawSpec json.RawMessage, metadataName string) (acmcert.ACMCertificateSpec, error) {
 			var spec acmcert.ACMCertificateSpec
 			if err := json.Unmarshal(rawSpec, &spec); err != nil {

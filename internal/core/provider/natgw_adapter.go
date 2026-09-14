@@ -30,6 +30,8 @@ func natgwDescriptor() GenericDescriptor[natgw.NATGatewaySpec, natgw.NATGatewayO
 		Kind:  natgw.ServiceName,
 		Scope: KeyScopeRegion,
 
+		RegionFromSpec: func(spec natgw.NATGatewaySpec) string { return spec.Region },
+
 		DecodeSpec: func(rawSpec json.RawMessage, metadataName string) (natgw.NATGatewaySpec, error) {
 			var spec natgw.NATGatewaySpec
 			if err := json.Unmarshal(rawSpec, &spec); err != nil {

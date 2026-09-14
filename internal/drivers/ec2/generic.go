@@ -41,13 +41,15 @@ func NewGenericEC2InstanceDriverWithFactory(auth authservice.AuthClient, factory
 		},
 		Operations: ops,
 		Prepare: func(ctx restate.ObjectContext, spec EC2InstanceSpec) (EC2InstanceSpec, error) {
-			_, region, err := ops.apiForAccount(ctx, spec.Account)
+			_, region, err := ops.apiForAccount(ctx, spec.Account, spec.Region)
 			if err != nil {
 				return EC2InstanceSpec{}, drivers.ClassifyCredentialError(err)
 			}
 			spec.Region = strings.TrimSpace(spec.Region)
 			if spec.Region == "" {
-				spec.Region = region
+				if spec.Region == "" {
+					spec.Region = region
+				}
 			}
 			spec.ImageId = strings.TrimSpace(spec.ImageId)
 			spec.InstanceType = strings.TrimSpace(spec.InstanceType)
@@ -60,6 +62,9 @@ func NewGenericEC2InstanceDriverWithFactory(auth authservice.AuthClient, factory
 		DesiredFromObserved: func(ref types.ImportRef, observed ObservedState) EC2InstanceSpec {
 			spec := specFromObserved(observed)
 			spec.Account = ref.Account
+			if ref.Region != "" {
+				spec.Region = ref.Region
+			}
 			return spec
 		},
 		OutputsFromObserved: outputsFromObserved,
@@ -73,7 +78,7 @@ func NewGenericEC2InstanceDriverWithFactory(auth authservice.AuthClient, factory
 }
 
 func (o *kernelOperations) Observe(ctx restate.ObjectContext, desired EC2InstanceSpec, outputs EC2InstanceOutputs) (kernel.Observation[ObservedState], error) {
-	api, _, err := o.apiForAccount(ctx, desired.Account)
+	api, _, err := o.apiForAccount(ctx, desired.Account, desired.Region)
 	if err != nil {
 		return kernel.Observation[ObservedState]{}, drivers.ClassifyCredentialError(err)
 	}
@@ -94,7 +99,7 @@ func (o *kernelOperations) Observe(ctx restate.ObjectContext, desired EC2Instanc
 }
 
 func (o *kernelOperations) Create(ctx restate.ObjectContext, desired EC2InstanceSpec) (kernel.CreateResult[EC2InstanceOutputs], error) {
-	api, _, err := o.apiForAccount(ctx, desired.Account)
+	api, _, err := o.apiForAccount(ctx, desired.Account, desired.Region)
 	if err != nil {
 		return kernel.CreateResult[EC2InstanceOutputs]{}, drivers.ClassifyCredentialError(err)
 	}
@@ -136,7 +141,7 @@ func (o *kernelOperations) ConvergeProvisionChange(_ restate.ObjectContext, prev
 }
 
 func (o *kernelOperations) Converge(ctx restate.ObjectContext, desired EC2InstanceSpec, observed ObservedState, currentOutputs EC2InstanceOutputs) (EC2InstanceOutputs, error) {
-	api, _, err := o.apiForAccount(ctx, desired.Account)
+	api, _, err := o.apiForAccount(ctx, desired.Account, desired.Region)
 	if err != nil {
 		return currentOutputs, drivers.ClassifyCredentialError(err)
 	}
@@ -187,7 +192,7 @@ func (o *kernelOperations) Delete(ctx restate.ObjectContext, desired EC2Instance
 	if outputs.InstanceId == "" {
 		return nil
 	}
-	api, _, err := o.apiForAccount(ctx, desired.Account)
+	api, _, err := o.apiForAccount(ctx, desired.Account, desired.Region)
 	if err != nil {
 		return drivers.ClassifyCredentialError(err)
 	}
@@ -202,7 +207,7 @@ func (o *kernelOperations) Delete(ctx restate.ObjectContext, desired EC2Instance
 }
 
 func (o *kernelOperations) Import(ctx restate.ObjectContext, ref types.ImportRef) (kernel.Observation[ObservedState], error) {
-	api, _, err := o.apiForAccount(ctx, ref.Account)
+	api, _, err := o.apiForAccount(ctx, ref.Account, ref.Region)
 	if err != nil {
 		return kernel.Observation[ObservedState]{}, drivers.ClassifyCredentialError(err)
 	}
@@ -236,11 +241,11 @@ func observeInstance(ctx restate.ObjectContext, api EC2API, instanceID string) (
 	}, classifyObserve)
 }
 
-func (o *kernelOperations) apiForAccount(ctx restate.ObjectContext, account string) (EC2API, string, error) {
+func (o *kernelOperations) apiForAccount(ctx restate.ObjectContext, account string, region string) (EC2API, string, error) {
 	if o == nil || o.auth == nil || o.apiFactory == nil {
 		return nil, "", fmt.Errorf("EC2Instance driver is not configured with an auth registry")
 	}
-	cfg, err := o.auth.GetCredentials(ctx, account)
+	cfg, err := authservice.ResolveAWSConfig(ctx, o.auth, account, region)
 	if err != nil {
 		return nil, "", fmt.Errorf("resolve EC2 account %q: %w", account, err)
 	}

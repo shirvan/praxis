@@ -29,6 +29,8 @@ func vpcPeeringDescriptor() GenericDescriptor[vpcpeering.VPCPeeringSpec, vpcpeer
 		Kind:  vpcpeering.ServiceName,
 		Scope: KeyScopeRegion,
 
+		RegionFromSpec: func(spec vpcpeering.VPCPeeringSpec) string { return spec.Region },
+
 		DecodeSpec: func(spec json.RawMessage, metadataName string) (vpcpeering.VPCPeeringSpec, error) {
 			var parsed vpcpeering.VPCPeeringSpec
 			if err := json.Unmarshal(spec, &parsed); err != nil {

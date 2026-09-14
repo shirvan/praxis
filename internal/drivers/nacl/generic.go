@@ -34,12 +34,14 @@ func newGenericNetworkACLDriverWithFactory(auth authservice.AuthClient, factory 
 		Capabilities: kernel.Capabilities{Declared: true, Import: true, ObservedMode: true, Delete: true},
 		Operations:   ops,
 		Prepare: func(ctx restate.ObjectContext, spec NetworkACLSpec) (NetworkACLSpec, error) {
-			_, region, err := ops.apiForAccount(ctx, spec.Account)
+			_, region, err := ops.apiForAccount(ctx, spec.Account, spec.Region)
 			if err != nil {
 				return NetworkACLSpec{}, drivers.ClassifyCredentialError(err)
 			}
 			if spec.Region == "" {
-				spec.Region = region
+				if spec.Region == "" {
+					spec.Region = region
+				}
 			}
 			spec.ManagedKey = restate.Key(ctx)
 			normalized, err := normalizeSpec(spec)
@@ -52,6 +54,9 @@ func newGenericNetworkACLDriverWithFactory(auth authservice.AuthClient, factory 
 		DesiredFromObserved: func(ref types.ImportRef, observed ObservedState) NetworkACLSpec {
 			spec := specFromObserved(observed)
 			spec.Account = ref.Account
+			if ref.Region != "" {
+				spec.Region = ref.Region
+			}
 			return spec
 		},
 		OutputsFromObserved: func(observed ObservedState, _ NetworkACLOutputs) NetworkACLOutputs {
@@ -63,7 +68,7 @@ func newGenericNetworkACLDriverWithFactory(auth authservice.AuthClient, factory 
 }
 
 func (o *genericOperations) Observe(ctx restate.ObjectContext, desired NetworkACLSpec, outputs NetworkACLOutputs) (kernel.Observation[ObservedState], error) {
-	api, _, err := o.apiForAccount(ctx, desired.Account)
+	api, _, err := o.apiForAccount(ctx, desired.Account, desired.Region)
 	if err != nil {
 		return kernel.Observation[ObservedState]{}, drivers.ClassifyCredentialError(err)
 	}
@@ -84,7 +89,7 @@ func (o *genericOperations) Observe(ctx restate.ObjectContext, desired NetworkAC
 }
 
 func (o *genericOperations) Create(ctx restate.ObjectContext, desired NetworkACLSpec) (kernel.CreateResult[NetworkACLOutputs], error) {
-	api, _, err := o.apiForAccount(ctx, desired.Account)
+	api, _, err := o.apiForAccount(ctx, desired.Account, desired.Region)
 	if err != nil {
 		return kernel.CreateResult[NetworkACLOutputs]{}, drivers.ClassifyCredentialError(err)
 	}
@@ -105,7 +110,7 @@ func (o *genericOperations) Converge(ctx restate.ObjectContext, desired NetworkA
 	if desired.VpcId != observed.VpcId {
 		return currentOutputs, drivers.ReplacementRequired(fmt.Errorf("network ACL vpcId is immutable: observed %q, requested %q; delete and reprovision", observed.VpcId, desired.VpcId))
 	}
-	api, _, err := o.apiForAccount(ctx, desired.Account)
+	api, _, err := o.apiForAccount(ctx, desired.Account, desired.Region)
 	if err != nil {
 		return currentOutputs, drivers.ClassifyCredentialError(err)
 	}
@@ -119,7 +124,7 @@ func (o *genericOperations) Delete(ctx restate.ObjectContext, desired NetworkACL
 	if id == "" {
 		return nil
 	}
-	api, _, err := o.apiForAccount(ctx, desired.Account)
+	api, _, err := o.apiForAccount(ctx, desired.Account, desired.Region)
 	if err != nil {
 		return drivers.ClassifyCredentialError(err)
 	}
@@ -156,7 +161,7 @@ func (o *genericOperations) Delete(ctx restate.ObjectContext, desired NetworkACL
 }
 
 func (o *genericOperations) Import(ctx restate.ObjectContext, ref types.ImportRef) (kernel.Observation[ObservedState], error) {
-	api, _, err := o.apiForAccount(ctx, ref.Account)
+	api, _, err := o.apiForAccount(ctx, ref.Account, ref.Region)
 	if err != nil {
 		return kernel.Observation[ObservedState]{}, drivers.ClassifyCredentialError(err)
 	}
@@ -179,11 +184,11 @@ func observeACL(ctx restate.ObjectContext, api NetworkACLAPI, id string) (kernel
 	}, classifyObserve)
 }
 
-func (o *genericOperations) apiForAccount(ctx restate.Context, account string) (NetworkACLAPI, string, error) {
+func (o *genericOperations) apiForAccount(ctx restate.Context, account string, region string) (NetworkACLAPI, string, error) {
 	if o == nil || o.auth == nil || o.apiFactory == nil {
 		return nil, "", fmt.Errorf("NetworkACL driver is not configured with an auth registry")
 	}
-	cfg, err := o.auth.GetCredentials(ctx, account)
+	cfg, err := authservice.ResolveAWSConfig(ctx, o.auth, account, region)
 	if err != nil {
 		return nil, "", fmt.Errorf("resolve network ACL account %q: %w", account, err)
 	}

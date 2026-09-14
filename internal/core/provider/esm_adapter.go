@@ -28,6 +28,8 @@ func esmDescriptor() GenericDescriptor[esm.EventSourceMappingSpec, esm.EventSour
 		Kind:  esm.ServiceName,
 		Scope: KeyScopeRegion,
 
+		RegionFromSpec: func(spec esm.EventSourceMappingSpec) string { return spec.Region },
+
 		DecodeSpec: func(rawSpec json.RawMessage, _ string) (esm.EventSourceMappingSpec, error) {
 			var spec esm.EventSourceMappingSpec
 			if err := json.Unmarshal(rawSpec, &spec); err != nil {

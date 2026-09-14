@@ -40,12 +40,14 @@ func newGenericSNSTopicDriverWithFactory(auth authservice.AuthClient, factory fu
 		},
 		Operations: ops,
 		Prepare: func(ctx restate.ObjectContext, spec SNSTopicSpec) (SNSTopicSpec, error) {
-			_, region, err := ops.apiForAccount(ctx, spec.Account)
+			_, region, err := ops.apiForAccount(ctx, spec.Account, spec.Region)
 			if err != nil {
 				return SNSTopicSpec{}, drivers.ClassifyCredentialError(err)
 			}
 			spec = prepareSpec(spec)
-			spec.Region = region
+			if spec.Region == "" {
+				spec.Region = region
+			}
 			spec.ManagedKey = restate.Key(ctx)
 			return spec, nil
 		},
@@ -53,6 +55,9 @@ func newGenericSNSTopicDriverWithFactory(auth authservice.AuthClient, factory fu
 		DesiredFromObserved: func(ref types.ImportRef, observed ObservedState) SNSTopicSpec {
 			spec := specFromObserved(observed, ref)
 			spec.Account = ref.Account
+			if ref.Region != "" {
+				spec.Region = ref.Region
+			}
 			return spec
 		},
 		OutputsFromObserved: outputsFromObserved,
@@ -62,7 +67,7 @@ func newGenericSNSTopicDriverWithFactory(auth authservice.AuthClient, factory fu
 }
 
 func (o *genericOperations) Observe(ctx restate.ObjectContext, desired SNSTopicSpec, outputs SNSTopicOutputs) (kernel.Observation[ObservedState], error) {
-	api, _, err := o.apiForAccount(ctx, desired.Account)
+	api, _, err := o.apiForAccount(ctx, desired.Account, desired.Region)
 	if err != nil {
 		return kernel.Observation[ObservedState]{}, drivers.ClassifyCredentialError(err)
 	}
@@ -83,7 +88,7 @@ func (o *genericOperations) Observe(ctx restate.ObjectContext, desired SNSTopicS
 }
 
 func (o *genericOperations) Create(ctx restate.ObjectContext, desired SNSTopicSpec) (kernel.CreateResult[SNSTopicOutputs], error) {
-	api, _, err := o.apiForAccount(ctx, desired.Account)
+	api, _, err := o.apiForAccount(ctx, desired.Account, desired.Region)
 	if err != nil {
 		return kernel.CreateResult[SNSTopicOutputs]{}, drivers.ClassifyCredentialError(err)
 	}
@@ -110,7 +115,7 @@ func (o *genericOperations) Converge(ctx restate.ObjectContext, desired SNSTopic
 		))
 	}
 
-	api, _, err := o.apiForAccount(ctx, desired.Account)
+	api, _, err := o.apiForAccount(ctx, desired.Account, desired.Region)
 	if err != nil {
 		return currentOutputs, drivers.ClassifyCredentialError(err)
 	}
@@ -175,7 +180,7 @@ func (o *genericOperations) Delete(ctx restate.ObjectContext, desired SNSTopicSp
 	if topicARN == "" {
 		return nil
 	}
-	api, _, err := o.apiForAccount(ctx, desired.Account)
+	api, _, err := o.apiForAccount(ctx, desired.Account, desired.Region)
 	if err != nil {
 		return drivers.ClassifyCredentialError(err)
 	}
@@ -208,7 +213,7 @@ func (o *genericOperations) Delete(ctx restate.ObjectContext, desired SNSTopicSp
 }
 
 func (o *genericOperations) Import(ctx restate.ObjectContext, ref types.ImportRef) (kernel.Observation[ObservedState], error) {
-	api, _, err := o.apiForAccount(ctx, ref.Account)
+	api, _, err := o.apiForAccount(ctx, ref.Account, ref.Region)
 	if err != nil {
 		return kernel.Observation[ObservedState]{}, drivers.ClassifyCredentialError(err)
 	}
@@ -234,11 +239,11 @@ func observeTopicByARN(ctx restate.ObjectContext, api TopicAPI, topicARN string)
 	}, classifyTopicObserve)
 }
 
-func (o *genericOperations) apiForAccount(ctx restate.Context, account string) (TopicAPI, string, error) {
+func (o *genericOperations) apiForAccount(ctx restate.Context, account string, region string) (TopicAPI, string, error) {
 	if o == nil || o.auth == nil || o.apiFactory == nil {
 		return nil, "", fmt.Errorf("SNSTopic driver is not configured with an auth client")
 	}
-	cfg, err := o.auth.GetCredentials(ctx, account)
+	cfg, err := authservice.ResolveAWSConfig(ctx, o.auth, account, region)
 	if err != nil {
 		return nil, "", fmt.Errorf("resolve SNS account %q: %w", account, err)
 	}

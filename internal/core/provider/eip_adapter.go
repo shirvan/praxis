@@ -27,6 +27,8 @@ func eipDescriptor() GenericDescriptor[eip.ElasticIPSpec, eip.ElasticIPOutputs, 
 		Kind:  eip.ServiceName,
 		Scope: KeyScopeRegion,
 
+		RegionFromSpec: func(spec eip.ElasticIPSpec) string { return spec.Region },
+
 		DecodeSpec: func(spec json.RawMessage, metadataName string) (eip.ElasticIPSpec, error) {
 			var parsed eip.ElasticIPSpec
 			if err := json.Unmarshal(spec, &parsed); err != nil {

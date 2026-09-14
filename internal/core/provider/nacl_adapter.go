@@ -27,6 +27,8 @@ func naclDescriptor() GenericDescriptor[nacl.NetworkACLSpec, nacl.NetworkACLOutp
 		Kind:  nacl.ServiceName,
 		Scope: KeyScopeCustom,
 
+		RegionFromSpec: func(spec nacl.NetworkACLSpec) string { return spec.Region },
+
 		DecodeSpec: func(spec json.RawMessage, metadataName string) (nacl.NetworkACLSpec, error) {
 			var parsed nacl.NetworkACLSpec
 			if err := json.Unmarshal(spec, &parsed); err != nil {

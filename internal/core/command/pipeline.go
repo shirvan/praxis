@@ -654,32 +654,43 @@ func (s *PraxisCommandService) resolveSSMByResourceAccount(
 	specs map[string]json.RawMessage,
 	accounts map[string]authservice.AccountIdentity,
 ) (map[string]json.RawMessage, *resolver.SensitiveParams, error) {
-	groups := make(map[string]map[string]json.RawMessage)
+	type ssmGroup struct {
+		alias  string
+		region string
+		specs  map[string]json.RawMessage
+	}
+	groups := make(map[string]*ssmGroup)
 	for name, raw := range specs {
 		identity, ok := accounts[name]
 		if !ok {
 			return nil, nil, fmt.Errorf("resource %q: resolved account identity is missing", name)
 		}
-		if groups[identity.Alias] == nil {
-			groups[identity.Alias] = make(map[string]json.RawMessage)
+		region, err := resourceRegion(raw)
+		if err != nil {
+			return nil, nil, fmt.Errorf("resource %q: determine SSM region: %w", name, err)
 		}
-		groups[identity.Alias][name] = raw
+		key := identity.Alias + "\x00" + region
+		if groups[key] == nil {
+			groups[key] = &ssmGroup{alias: identity.Alias, region: region, specs: make(map[string]json.RawMessage)}
+		}
+		groups[key].specs[name] = raw
 	}
 
-	aliases := make([]string, 0, len(groups))
-	for alias := range groups {
-		aliases = append(aliases, alias)
+	groupKeys := make([]string, 0, len(groups))
+	for key := range groups {
+		groupKeys = append(groupKeys, key)
 	}
-	sort.Strings(aliases)
+	sort.Strings(groupKeys)
 
 	resolved := make(map[string]json.RawMessage, len(specs))
 	sensitive := resolver.NewSensitiveParams()
-	for _, alias := range aliases {
-		scopedCtx, ssmResolver, err := s.newSSMResolver(ctx, alias)
+	for _, key := range groupKeys {
+		group := groups[key]
+		scopedCtx, ssmResolver, err := s.newSSMResolver(ctx, group.alias, group.region)
 		if err != nil {
 			return nil, nil, err
 		}
-		groupResolved, groupSensitive, err := ssmResolver.Resolve(scopedCtx, groups[alias])
+		groupResolved, groupSensitive, err := ssmResolver.Resolve(scopedCtx, group.specs)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -691,6 +702,18 @@ func (s *PraxisCommandService) resolveSSMByResourceAccount(
 		}
 	}
 	return resolved, sensitive, nil
+}
+
+func resourceRegion(raw json.RawMessage) (string, error) {
+	var document struct {
+		Spec struct {
+			Region string `json:"region"`
+		} `json:"spec"`
+	}
+	if err := json.Unmarshal(raw, &document); err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(document.Spec.Region), nil
 }
 
 // buildResourceNodes parses each rendered resource spec into a ResourceNode.

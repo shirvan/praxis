@@ -39,16 +39,15 @@ func newGenericKeyPairDriverWithFactory(auth authservice.AuthClient, factory fun
 		},
 		Operations: ops,
 		Prepare: func(ctx restate.ObjectContext, spec KeyPairSpec) (KeyPairSpec, error) {
-			_, region, err := ops.apiForAccount(ctx, spec.Account)
+			_, region, err := ops.apiForAccount(ctx, spec.Account, spec.Region)
 			if err != nil {
 				return KeyPairSpec{}, drivers.ClassifyCredentialError(err)
 			}
 			spec = applyDefaults(spec)
 			if spec.Region == "" {
-				spec.Region = region
-			}
-			if region != "" && spec.Region != region {
-				return KeyPairSpec{}, restate.TerminalError(fmt.Errorf("region %q does not match account region %q", spec.Region, region), 400)
+				if spec.Region == "" {
+					spec.Region = region
+				}
 			}
 			spec.ManagedKey = restate.Key(ctx)
 			spec.Tags = drivers.FilterPraxisTags(spec.Tags)
@@ -58,6 +57,9 @@ func newGenericKeyPairDriverWithFactory(auth authservice.AuthClient, factory fun
 		DesiredFromObserved: func(ref types.ImportRef, observed ObservedState) KeyPairSpec {
 			spec := specFromObserved(observed)
 			spec.Account = ref.Account
+			if ref.Region != "" {
+				spec.Region = ref.Region
+			}
 			return spec
 		},
 		OutputsFromObserved: func(observed ObservedState, _ KeyPairOutputs) KeyPairOutputs {
@@ -69,7 +71,7 @@ func newGenericKeyPairDriverWithFactory(auth authservice.AuthClient, factory fun
 }
 
 func (o *genericOperations) Observe(ctx restate.ObjectContext, desired KeyPairSpec, outputs KeyPairOutputs) (kernel.Observation[ObservedState], error) {
-	api, _, err := o.apiForAccount(ctx, desired.Account)
+	api, _, err := o.apiForAccount(ctx, desired.Account, desired.Region)
 	if err != nil {
 		return kernel.Observation[ObservedState]{}, drivers.ClassifyCredentialError(err)
 	}
@@ -93,7 +95,7 @@ func (o *genericOperations) Observe(ctx restate.ObjectContext, desired KeyPairSp
 }
 
 func (o *genericOperations) Create(ctx restate.ObjectContext, desired KeyPairSpec) (kernel.CreateResult[KeyPairOutputs], error) {
-	api, _, err := o.apiForAccount(ctx, desired.Account)
+	api, _, err := o.apiForAccount(ctx, desired.Account, desired.Region)
 	if err != nil {
 		return kernel.CreateResult[KeyPairOutputs]{}, drivers.ClassifyCredentialError(err)
 	}
@@ -160,7 +162,7 @@ func (o *genericOperations) Converge(ctx restate.ObjectContext, desired KeyPairS
 	if drivers.TagsMatch(desired.Tags, observed.Tags) && observed.Tags[managedKeyTag] == desired.ManagedKey {
 		return currentOutputs, nil
 	}
-	api, _, err := o.apiForAccount(ctx, desired.Account)
+	api, _, err := o.apiForAccount(ctx, desired.Account, desired.Region)
 	if err != nil {
 		return currentOutputs, drivers.ClassifyCredentialError(err)
 	}
@@ -175,7 +177,7 @@ func (o *genericOperations) Delete(ctx restate.ObjectContext, desired KeyPairSpe
 	if name == "" {
 		return nil
 	}
-	api, _, err := o.apiForAccount(ctx, desired.Account)
+	api, _, err := o.apiForAccount(ctx, desired.Account, desired.Region)
 	if err != nil {
 		return drivers.ClassifyCredentialError(err)
 	}
@@ -197,7 +199,7 @@ func (o *genericOperations) Delete(ctx restate.ObjectContext, desired KeyPairSpe
 }
 
 func (o *genericOperations) Import(ctx restate.ObjectContext, ref types.ImportRef) (kernel.Observation[ObservedState], error) {
-	api, _, err := o.apiForAccount(ctx, ref.Account)
+	api, _, err := o.apiForAccount(ctx, ref.Account, ref.Region)
 	if err != nil {
 		return kernel.Observation[ObservedState]{}, drivers.ClassifyCredentialError(err)
 	}
@@ -217,11 +219,11 @@ func observeKeyPair(ctx restate.ObjectContext, api KeyPairAPI, name string) (ker
 	}, classifyKeyPairObserve)
 }
 
-func (o *genericOperations) apiForAccount(ctx restate.Context, account string) (KeyPairAPI, string, error) {
+func (o *genericOperations) apiForAccount(ctx restate.Context, account string, region string) (KeyPairAPI, string, error) {
 	if o == nil || o.auth == nil || o.apiFactory == nil {
 		return nil, "", fmt.Errorf("KeyPair driver is not configured with an auth registry")
 	}
-	cfg, err := o.auth.GetCredentials(ctx, account)
+	cfg, err := authservice.ResolveAWSConfig(ctx, o.auth, account, region)
 	if err != nil {
 		return nil, "", fmt.Errorf("resolve key pair account %q: %w", account, err)
 	}

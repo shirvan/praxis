@@ -28,6 +28,8 @@ func sqsQueuePolicyDescriptor() GenericDescriptor[sqspolicy.SQSQueuePolicySpec, 
 		Kind:  sqspolicy.ServiceName,
 		Scope: KeyScopeRegion,
 
+		RegionFromSpec: func(spec sqspolicy.SQSQueuePolicySpec) string { return spec.Region },
+
 		DecodeSpec: func(spec json.RawMessage, metadataName string) (sqspolicy.SQSQueuePolicySpec, error) {
 			var parsed struct {
 				Region    string          `json:"region"`

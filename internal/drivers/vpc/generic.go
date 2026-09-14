@@ -38,7 +38,7 @@ func newGenericVPCDriverWithFactory(auth authservice.AuthClient, factory func(aw
 		},
 		Operations: ops,
 		Prepare: func(ctx restate.ObjectContext, spec VPCSpec) (VPCSpec, error) {
-			if _, _, err := ops.apiForAccount(ctx, spec.Account); err != nil {
+			if _, _, err := ops.apiForAccount(ctx, spec.Account, spec.Region); err != nil {
 				return VPCSpec{}, drivers.ClassifyCredentialError(err)
 			}
 			spec.ManagedKey = restate.Key(ctx)
@@ -48,6 +48,9 @@ func newGenericVPCDriverWithFactory(auth authservice.AuthClient, factory func(aw
 		DesiredFromObserved: func(ref types.ImportRef, observed ObservedState) VPCSpec {
 			spec := specFromObserved(observed)
 			spec.Account = ref.Account
+			if ref.Region != "" {
+				spec.Region = ref.Region
+			}
 			spec.Region = observed.Region
 			return spec
 		},
@@ -59,7 +62,7 @@ func newGenericVPCDriverWithFactory(auth authservice.AuthClient, factory func(aw
 }
 
 func (o *genericOperations) Observe(ctx restate.ObjectContext, desired VPCSpec, outputs VPCOutputs) (kernel.Observation[ObservedState], error) {
-	api, region, err := o.apiForAccount(ctx, desired.Account)
+	api, region, err := o.apiForAccount(ctx, desired.Account, desired.Region)
 	if err != nil {
 		return kernel.Observation[ObservedState]{}, drivers.ClassifyCredentialError(err)
 	}
@@ -85,7 +88,7 @@ func (o *genericOperations) Observe(ctx restate.ObjectContext, desired VPCSpec, 
 }
 
 func (o *genericOperations) Create(ctx restate.ObjectContext, desired VPCSpec) (kernel.CreateResult[VPCOutputs], error) {
-	api, _, err := o.apiForAccount(ctx, desired.Account)
+	api, _, err := o.apiForAccount(ctx, desired.Account, desired.Region)
 	if err != nil {
 		return kernel.CreateResult[VPCOutputs]{}, drivers.ClassifyCredentialError(err)
 	}
@@ -127,7 +130,7 @@ func (o *genericOperations) ConvergeProvisionChange(_ restate.ObjectContext, pre
 }
 
 func (o *genericOperations) Converge(ctx restate.ObjectContext, desired VPCSpec, observed ObservedState, currentOutputs VPCOutputs) (VPCOutputs, error) {
-	api, _, err := o.apiForAccount(ctx, desired.Account)
+	api, _, err := o.apiForAccount(ctx, desired.Account, desired.Region)
 	if err != nil {
 		return currentOutputs, drivers.ClassifyCredentialError(err)
 	}
@@ -179,7 +182,7 @@ func (o *genericOperations) Delete(ctx restate.ObjectContext, desired VPCSpec, o
 	if outputs.VpcId == "" {
 		return nil
 	}
-	api, _, err := o.apiForAccount(ctx, desired.Account)
+	api, _, err := o.apiForAccount(ctx, desired.Account, desired.Region)
 	if err != nil {
 		return drivers.ClassifyCredentialError(err)
 	}
@@ -194,7 +197,7 @@ func (o *genericOperations) Delete(ctx restate.ObjectContext, desired VPCSpec, o
 }
 
 func (o *genericOperations) Import(ctx restate.ObjectContext, ref types.ImportRef) (kernel.Observation[ObservedState], error) {
-	api, region, err := o.apiForAccount(ctx, ref.Account)
+	api, region, err := o.apiForAccount(ctx, ref.Account, ref.Region)
 	if err != nil {
 		return kernel.Observation[ObservedState]{}, drivers.ClassifyCredentialError(err)
 	}
@@ -218,11 +221,11 @@ func observeVPC(ctx restate.ObjectContext, api VPCAPI, region, vpcID string) (ke
 	return observation, err
 }
 
-func (o *genericOperations) apiForAccount(ctx restate.Context, account string) (VPCAPI, string, error) {
+func (o *genericOperations) apiForAccount(ctx restate.Context, account string, region string) (VPCAPI, string, error) {
 	if o == nil || o.auth == nil || o.apiFactory == nil {
 		return nil, "", fmt.Errorf("VPC driver is not configured with an auth registry")
 	}
-	cfg, err := o.auth.GetCredentials(ctx, account)
+	cfg, err := authservice.ResolveAWSConfig(ctx, o.auth, account, region)
 	if err != nil {
 		return nil, "", fmt.Errorf("resolve VPC account %q: %w", account, err)
 	}

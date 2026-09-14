@@ -30,6 +30,8 @@ func lambdaDescriptor() GenericDescriptor[lambda.LambdaFunctionSpec, lambda.Lamb
 		Kind:  lambda.ServiceName,
 		Scope: KeyScopeRegion,
 
+		RegionFromSpec: func(spec lambda.LambdaFunctionSpec) string { return spec.Region },
+
 		DecodeSpec: func(spec json.RawMessage, metadataName string) (lambda.LambdaFunctionSpec, error) {
 			var parsed lambda.LambdaFunctionSpec
 			if err := json.Unmarshal(spec, &parsed); err != nil {

@@ -10,6 +10,7 @@ package ec2
 	}
 
 	spec: {
+		region:      string
 		groupName:   string
 		description: string
 		vpcId:       string

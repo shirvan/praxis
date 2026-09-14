@@ -272,7 +272,7 @@ func setupGenericSG(t *testing.T, api SGAPI) *ingress.Client {
 
 func managedSGSpec() SecurityGroupSpec {
 	return SecurityGroupSpec{
-		Account: "test", GroupName: "web", Description: "web traffic", VpcId: "vpc-123",
+		Account: "test", Region: "us-east-1", GroupName: "web", Description: "web traffic", VpcId: "vpc-123",
 		IngressRules: []IngressRule{{Protocol: "tcp", FromPort: 443, ToPort: 443, CidrBlock: "0.0.0.0/0"}},
 		EgressRules:  []EgressRule{{Protocol: "-1", FromPort: 0, ToPort: 0, CidrBlock: "0.0.0.0/0"}},
 		Tags:         map[string]string{"env": "test"},

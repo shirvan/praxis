@@ -23,6 +23,8 @@ func albDescriptor() GenericDescriptor[alb.ALBSpec, alb.ALBOutputs, alb.Observed
 	return GenericDescriptor[alb.ALBSpec, alb.ALBOutputs, alb.ObservedState]{
 		Kind:  alb.ServiceName,
 		Scope: KeyScopeRegion,
+
+		RegionFromSpec: func(spec alb.ALBSpec) string { return spec.Region },
 		DecodeSpec: func(raw json.RawMessage, metadataName string) (alb.ALBSpec, error) {
 			var spec alb.ALBSpec
 			if err := json.Unmarshal(raw, &spec); err != nil {

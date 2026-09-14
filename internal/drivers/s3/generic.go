@@ -41,7 +41,7 @@ func NewGenericS3BucketDriverWithFactory(auth authservice.AuthClient, factory fu
 		},
 		Operations: ops,
 		Prepare: func(ctx restate.ObjectContext, spec S3BucketSpec) (S3BucketSpec, error) {
-			if _, err := ops.apiForAccount(ctx, spec.Account); err != nil {
+			if _, err := ops.apiForAccount(ctx, spec.Account, spec.Region); err != nil {
 				return S3BucketSpec{}, drivers.ClassifyCredentialError(err)
 			}
 			spec.BucketName = strings.TrimSpace(spec.BucketName)
@@ -52,6 +52,9 @@ func NewGenericS3BucketDriverWithFactory(auth authservice.AuthClient, factory fu
 		DesiredFromObserved: func(ref types.ImportRef, observed ObservedState) S3BucketSpec {
 			spec := specFromObserved(ref.ResourceID, observed)
 			spec.Account = ref.Account
+			if ref.Region != "" {
+				spec.Region = ref.Region
+			}
 			return spec
 		},
 		OutputsFromObserved: outputsFromObserved,
@@ -69,7 +72,7 @@ func (o *kernelOperations) Observe(ctx restate.ObjectContext, desired S3BucketSp
 	if name == "" {
 		return kernel.Observation[ObservedState]{}, nil
 	}
-	api, err := o.apiForAccount(ctx, desired.Account)
+	api, err := o.apiForAccount(ctx, desired.Account, desired.Region)
 	if err != nil {
 		return kernel.Observation[ObservedState]{}, drivers.ClassifyCredentialError(err)
 	}
@@ -83,7 +86,7 @@ func (o *kernelOperations) Observe(ctx restate.ObjectContext, desired S3BucketSp
 }
 
 func (o *kernelOperations) Create(ctx restate.ObjectContext, desired S3BucketSpec) (kernel.CreateResult[S3BucketOutputs], error) {
-	api, err := o.apiForAccount(ctx, desired.Account)
+	api, err := o.apiForAccount(ctx, desired.Account, desired.Region)
 	if err != nil {
 		return kernel.CreateResult[S3BucketOutputs]{}, drivers.ClassifyCredentialError(err)
 	}
@@ -110,7 +113,7 @@ func (o *kernelOperations) ConvergeProvisionChange(_ restate.ObjectContext, prev
 }
 
 func (o *kernelOperations) Converge(ctx restate.ObjectContext, desired S3BucketSpec, _ ObservedState, currentOutputs S3BucketOutputs) (S3BucketOutputs, error) {
-	api, err := o.apiForAccount(ctx, desired.Account)
+	api, err := o.apiForAccount(ctx, desired.Account, desired.Region)
 	if err != nil {
 		return currentOutputs, drivers.ClassifyCredentialError(err)
 	}
@@ -128,7 +131,7 @@ func (o *kernelOperations) Delete(ctx restate.ObjectContext, desired S3BucketSpe
 	if name == "" {
 		return nil
 	}
-	api, err := o.apiForAccount(ctx, desired.Account)
+	api, err := o.apiForAccount(ctx, desired.Account, desired.Region)
 	if err != nil {
 		return drivers.ClassifyCredentialError(err)
 	}
@@ -143,7 +146,7 @@ func (o *kernelOperations) Delete(ctx restate.ObjectContext, desired S3BucketSpe
 }
 
 func (o *kernelOperations) Import(ctx restate.ObjectContext, ref types.ImportRef) (kernel.Observation[ObservedState], error) {
-	api, err := o.apiForAccount(ctx, ref.Account)
+	api, err := o.apiForAccount(ctx, ref.Account, ref.Region)
 	if err != nil {
 		return kernel.Observation[ObservedState]{}, drivers.ClassifyCredentialError(err)
 	}
@@ -156,11 +159,11 @@ func (o *kernelOperations) Import(ctx restate.ObjectContext, ref types.ImportRef
 	}, classifyObserve)
 }
 
-func (o *kernelOperations) apiForAccount(ctx restate.ObjectContext, account string) (S3API, error) {
+func (o *kernelOperations) apiForAccount(ctx restate.ObjectContext, account string, region string) (S3API, error) {
 	if o == nil || o.auth == nil || o.apiFactory == nil {
 		return nil, fmt.Errorf("S3Bucket driver is not configured with an auth registry")
 	}
-	cfg, err := o.auth.GetCredentials(ctx, account)
+	cfg, err := authservice.ResolveAWSConfig(ctx, o.auth, account, region)
 	if err != nil {
 		return nil, fmt.Errorf("resolve S3 account %q: %w", account, err)
 	}

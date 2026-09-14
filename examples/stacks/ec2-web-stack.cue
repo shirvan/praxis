@@ -50,6 +50,7 @@ resources: {
 		kind:       "SecurityGroup"
 		metadata: name: "\(variables.name)-\(variables.environment)-sg"
 		spec: {
+			region: "us-east-1"
 			groupName:   "\(variables.name)-\(variables.environment)-sg"
 			description: "Security group for \(variables.name) \(variables.environment)"
 			vpcId:       "${resources.vpc.outputs.vpcId}"

@@ -31,6 +31,8 @@ func auroraClusterDescriptor() GenericDescriptor[auroracluster.AuroraClusterSpec
 		Kind:  auroracluster.ServiceName,
 		Scope: KeyScopeRegion,
 
+		RegionFromSpec: func(spec auroracluster.AuroraClusterSpec) string { return spec.Region },
+
 		DecodeSpec: func(rawSpec json.RawMessage, metadataName string) (auroracluster.AuroraClusterSpec, error) {
 			var spec struct {
 				Region                       string            `json:"region"`

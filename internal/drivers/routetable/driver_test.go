@@ -28,6 +28,36 @@ import (
 
 const routeTableDriftRecorderObjectServiceName = "RouteTableTestDriftRecorder"
 
+type routeTableRegionAuth struct{ cfg aws.Config }
+
+func (a routeTableRegionAuth) GetCredentials(restate.Context, string) (aws.Config, error) {
+	return a.cfg, nil
+}
+
+func (routeTableRegionAuth) RefreshCredentials(restate.Context, string) (aws.Config, error) {
+	return aws.Config{}, nil
+}
+
+func (routeTableRegionAuth) GetAccountIdentity(restate.Context, string) (authservice.AccountIdentity, error) {
+	return authservice.AccountIdentity{}, nil
+}
+
+func TestRouteTableAPIFactoryUsesExplicitRegion(t *testing.T) {
+	var received aws.Config
+	ops := &genericOperations{
+		auth: routeTableRegionAuth{cfg: aws.Config{Region: "us-west-2"}},
+		apiFactory: func(cfg aws.Config) RouteTableAPI {
+			received = cfg
+			return &fakeRouteTableAPI{}
+		},
+	}
+
+	_, region, err := ops.apiForAccount(nil, "production", "eu-west-1")
+	require.NoError(t, err)
+	assert.Equal(t, "eu-west-1", region)
+	assert.Equal(t, "eu-west-1", received.Region)
+}
+
 type routeTableDriftRecorder struct{}
 
 func (routeTableDriftRecorder) ServiceName() string {
@@ -424,7 +454,7 @@ func TestGenericRouteTableRejectsImmutableVPCChange(t *testing.T) {
 	}))
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "vpcId is immutable")
-	assert.Contains(t, err.Error(), "409")
+	assert.Contains(t, err.Error(), "412")
 	assert.Zero(t, api.snapshot().Creates)
 	assert.Zero(t, api.snapshot().Updates)
 }

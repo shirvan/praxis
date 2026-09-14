@@ -38,7 +38,7 @@ func newGenericECRLifecyclePolicyDriverWithFactory(auth authservice.AuthClient, 
 		},
 		Operations: ops,
 		Prepare: func(ctx restate.ObjectContext, spec ECRLifecyclePolicySpec) (ECRLifecyclePolicySpec, error) {
-			_, region, err := ops.apiForAccount(ctx, spec.Account)
+			_, region, err := ops.apiForAccount(ctx, spec.Account, spec.Region)
 			if err != nil {
 				return ECRLifecyclePolicySpec{}, drivers.ClassifyCredentialError(err)
 			}
@@ -46,12 +46,9 @@ func newGenericECRLifecyclePolicyDriverWithFactory(auth authservice.AuthClient, 
 			spec.RepositoryName = strings.TrimSpace(spec.RepositoryName)
 			spec.LifecyclePolicyText = strings.TrimSpace(spec.LifecyclePolicyText)
 			if spec.Region == "" {
-				spec.Region = region
-			}
-			if region != "" && spec.Region != region {
-				return ECRLifecyclePolicySpec{}, restate.TerminalError(fmt.Errorf(
-					"region %q does not match account region %q", spec.Region, region,
-				), 400)
+				if spec.Region == "" {
+					spec.Region = region
+				}
 			}
 			spec.ManagedKey = restate.Key(ctx)
 			return spec, nil
@@ -60,6 +57,9 @@ func newGenericECRLifecyclePolicyDriverWithFactory(auth authservice.AuthClient, 
 		DesiredFromObserved: func(ref types.ImportRef, observed ObservedState) ECRLifecyclePolicySpec {
 			spec := specFromObserved(observed)
 			spec.Account = ref.Account
+			if ref.Region != "" {
+				spec.Region = ref.Region
+			}
 			return spec
 		},
 		OutputsFromObserved: func(observed ObservedState, _ ECRLifecyclePolicyOutputs) ECRLifecyclePolicyOutputs {
@@ -78,7 +78,7 @@ func (o *genericOperations) Observe(ctx restate.ObjectContext, desired ECRLifecy
 	if name == "" {
 		return kernel.Observation[ObservedState]{}, nil
 	}
-	api, _, err := o.apiForAccount(ctx, desired.Account)
+	api, _, err := o.apiForAccount(ctx, desired.Account, desired.Region)
 	if err != nil {
 		return kernel.Observation[ObservedState]{}, drivers.ClassifyCredentialError(err)
 	}
@@ -86,7 +86,7 @@ func (o *genericOperations) Observe(ctx restate.ObjectContext, desired ECRLifecy
 }
 
 func (o *genericOperations) Create(ctx restate.ObjectContext, desired ECRLifecyclePolicySpec) (kernel.CreateResult[ECRLifecyclePolicyOutputs], error) {
-	api, _, err := o.apiForAccount(ctx, desired.Account)
+	api, _, err := o.apiForAccount(ctx, desired.Account, desired.Region)
 	if err != nil {
 		return kernel.CreateResult[ECRLifecyclePolicyOutputs]{}, drivers.ClassifyCredentialError(err)
 	}
@@ -106,7 +106,7 @@ func (o *genericOperations) Converge(ctx restate.ObjectContext, desired ECRLifec
 	if normalizePolicy(desired.LifecyclePolicyText) == normalizePolicy(observed.LifecyclePolicyText) {
 		return currentOutputs, nil
 	}
-	api, _, err := o.apiForAccount(ctx, desired.Account)
+	api, _, err := o.apiForAccount(ctx, desired.Account, desired.Region)
 	if err != nil {
 		return currentOutputs, drivers.ClassifyCredentialError(err)
 	}
@@ -124,7 +124,7 @@ func (o *genericOperations) Delete(ctx restate.ObjectContext, desired ECRLifecyc
 	if name == "" {
 		return nil
 	}
-	api, _, err := o.apiForAccount(ctx, desired.Account)
+	api, _, err := o.apiForAccount(ctx, desired.Account, desired.Region)
 	if err != nil {
 		return drivers.ClassifyCredentialError(err)
 	}
@@ -139,7 +139,7 @@ func (o *genericOperations) Delete(ctx restate.ObjectContext, desired ECRLifecyc
 }
 
 func (o *genericOperations) Import(ctx restate.ObjectContext, ref types.ImportRef) (kernel.Observation[ObservedState], error) {
-	api, region, err := o.apiForAccount(ctx, ref.Account)
+	api, region, err := o.apiForAccount(ctx, ref.Account, ref.Region)
 	if err != nil {
 		return kernel.Observation[ObservedState]{}, drivers.ClassifyCredentialError(err)
 	}
@@ -151,7 +151,7 @@ func (o *genericOperations) Import(ctx restate.ObjectContext, ref types.ImportRe
 		}
 		if region != "" && parsed.Region != region {
 			return kernel.Observation[ObservedState]{}, restate.TerminalError(fmt.Errorf(
-				"repository ARN region %q does not match account region %q", parsed.Region, region,
+				"repository ARN region %q does not match requested region %q", parsed.Region, region,
 			), 400)
 		}
 		name = strings.TrimPrefix(parsed.Resource, "repository/")
@@ -169,11 +169,11 @@ func observeLifecyclePolicy(ctx restate.ObjectContext, api LifecyclePolicyAPI, r
 	}, classifyLifecyclePolicyObserve)
 }
 
-func (o *genericOperations) apiForAccount(ctx restate.ObjectContext, account string) (LifecyclePolicyAPI, string, error) {
+func (o *genericOperations) apiForAccount(ctx restate.ObjectContext, account string, region string) (LifecyclePolicyAPI, string, error) {
 	if o == nil || o.auth == nil || o.apiFactory == nil {
 		return nil, "", fmt.Errorf("ECRLifecyclePolicy driver is not configured with an auth registry")
 	}
-	cfg, err := o.auth.GetCredentials(ctx, account)
+	cfg, err := authservice.ResolveAWSConfig(ctx, o.auth, account, region)
 	if err != nil {
 		return nil, "", fmt.Errorf("resolve ECR lifecycle policy account %q: %w", account, err)
 	}

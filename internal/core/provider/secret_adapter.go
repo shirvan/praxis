@@ -28,6 +28,8 @@ func secretsManagerSecretDescriptor() GenericDescriptor[secret.SecretsManagerSec
 		Kind:  secret.ServiceName,
 		Scope: KeyScopeRegion,
 
+		RegionFromSpec: func(spec secret.SecretsManagerSecretSpec) string { return spec.Region },
+
 		DecodeSpec: func(spec json.RawMessage, metadataName string) (secret.SecretsManagerSecretSpec, error) {
 			var parsed secret.SecretsManagerSecretSpec
 			if err := json.Unmarshal(spec, &parsed); err != nil {

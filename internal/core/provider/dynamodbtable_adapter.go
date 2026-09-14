@@ -28,6 +28,8 @@ func dynamoDBTableDescriptor() GenericDescriptor[dynamodbtable.DynamoDBTableSpec
 		Kind:  dynamodbtable.ServiceName,
 		Scope: KeyScopeRegion,
 
+		RegionFromSpec: func(spec dynamodbtable.DynamoDBTableSpec) string { return spec.Region },
+
 		DecodeSpec: func(spec json.RawMessage, metadataName string) (dynamodbtable.DynamoDBTableSpec, error) {
 			var parsed dynamodbtable.DynamoDBTableSpec
 			if err := json.Unmarshal(spec, &parsed); err != nil {

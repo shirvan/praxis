@@ -27,6 +27,8 @@ func keyPairDescriptor() GenericDescriptor[keypair.KeyPairSpec, keypair.KeyPairO
 		Kind:  keypair.ServiceName,
 		Scope: KeyScopeRegion,
 
+		RegionFromSpec: func(spec keypair.KeyPairSpec) string { return spec.Region },
+
 		DecodeSpec: func(spec json.RawMessage, metadataName string) (keypair.KeyPairSpec, error) {
 			var parsed keypair.KeyPairSpec
 			if err := json.Unmarshal(spec, &parsed); err != nil {

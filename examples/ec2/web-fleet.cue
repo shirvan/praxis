@@ -24,6 +24,7 @@ resources: {
 		kind:       "SecurityGroup"
 		metadata: name: "\(variables.name)-\(variables.environment)-web-sg"
 		spec: {
+			region: "us-east-1"
 			groupName:   "\(variables.name)-\(variables.environment)-web-sg"
 			description: "Web tier - HTTP/HTTPS from internet"
 			vpcId:       variables.vpcId

@@ -21,6 +21,8 @@ func targetGroupDescriptor() GenericDescriptor[targetgroup.TargetGroupSpec, targ
 	return GenericDescriptor[targetgroup.TargetGroupSpec, targetgroup.TargetGroupOutputs, targetgroup.ObservedState]{
 		Kind:  targetgroup.ServiceName,
 		Scope: KeyScopeRegion,
+
+		RegionFromSpec: func(spec targetgroup.TargetGroupSpec) string { return spec.Region },
 		DecodeSpec: func(raw json.RawMessage, metadataName string) (targetgroup.TargetGroupSpec, error) {
 			var spec targetgroup.TargetGroupSpec
 			if err := json.Unmarshal(raw, &spec); err != nil {

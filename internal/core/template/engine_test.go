@@ -399,6 +399,7 @@ resources: {
 	sg: {
 		kind: "SecurityGroup"
 		spec: {
+			region:      "us-east-1"
 			groupName:   "shared-sg"
 			description: "shared"
 			vpcId:       "vpc-123"

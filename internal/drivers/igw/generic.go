@@ -37,7 +37,7 @@ func newGenericIGWDriverWithFactory(auth authservice.AuthClient, factory func(aw
 		},
 		Operations: ops,
 		Prepare: func(ctx restate.ObjectContext, spec IGWSpec) (IGWSpec, error) {
-			if _, _, err := ops.apiForAccount(ctx, spec.Account); err != nil {
+			if _, _, err := ops.apiForAccount(ctx, spec.Account, spec.Region); err != nil {
 				return IGWSpec{}, drivers.ClassifyCredentialError(err)
 			}
 			if spec.Tags == nil {
@@ -51,6 +51,9 @@ func newGenericIGWDriverWithFactory(auth authservice.AuthClient, factory func(aw
 		DesiredFromObserved: func(ref types.ImportRef, observed ObservedState) IGWSpec {
 			spec := specFromObserved(observed)
 			spec.Account = ref.Account
+			if ref.Region != "" {
+				spec.Region = ref.Region
+			}
 			spec.Region = observed.Region
 			return spec
 		},
@@ -63,7 +66,7 @@ func newGenericIGWDriverWithFactory(auth authservice.AuthClient, factory func(aw
 }
 
 func (o *genericOperations) Observe(ctx restate.ObjectContext, desired IGWSpec, outputs IGWOutputs) (kernel.Observation[ObservedState], error) {
-	api, region, err := o.apiForAccount(ctx, desired.Account)
+	api, region, err := o.apiForAccount(ctx, desired.Account, desired.Region)
 	if err != nil {
 		return kernel.Observation[ObservedState]{}, drivers.ClassifyCredentialError(err)
 	}
@@ -88,7 +91,7 @@ func (o *genericOperations) Observe(ctx restate.ObjectContext, desired IGWSpec, 
 }
 
 func (o *genericOperations) Create(ctx restate.ObjectContext, desired IGWSpec) (kernel.CreateResult[IGWOutputs], error) {
-	api, _, err := o.apiForAccount(ctx, desired.Account)
+	api, _, err := o.apiForAccount(ctx, desired.Account, desired.Region)
 	if err != nil {
 		return kernel.CreateResult[IGWOutputs]{}, drivers.ClassifyCredentialError(err)
 	}
@@ -109,7 +112,7 @@ func (o *genericOperations) Create(ctx restate.ObjectContext, desired IGWSpec) (
 }
 
 func (o *genericOperations) Converge(ctx restate.ObjectContext, desired IGWSpec, observed ObservedState, currentOutputs IGWOutputs) (IGWOutputs, error) {
-	api, _, err := o.apiForAccount(ctx, desired.Account)
+	api, _, err := o.apiForAccount(ctx, desired.Account, desired.Region)
 	if err != nil {
 		return currentOutputs, drivers.ClassifyCredentialError(err)
 	}
@@ -169,7 +172,7 @@ func (o *genericOperations) Delete(ctx restate.ObjectContext, desired IGWSpec, o
 	if internetGatewayID == "" {
 		return nil
 	}
-	api, region, err := o.apiForAccount(ctx, desired.Account)
+	api, region, err := o.apiForAccount(ctx, desired.Account, desired.Region)
 	if err != nil {
 		return drivers.ClassifyCredentialError(err)
 	}
@@ -199,7 +202,7 @@ func (o *genericOperations) Delete(ctx restate.ObjectContext, desired IGWSpec, o
 }
 
 func (o *genericOperations) Import(ctx restate.ObjectContext, ref types.ImportRef) (kernel.Observation[ObservedState], error) {
-	api, region, err := o.apiForAccount(ctx, ref.Account)
+	api, region, err := o.apiForAccount(ctx, ref.Account, ref.Region)
 	if err != nil {
 		return kernel.Observation[ObservedState]{}, drivers.ClassifyCredentialError(err)
 	}
@@ -223,11 +226,11 @@ func observeInternetGateway(ctx restate.ObjectContext, api IGWAPI, region, inter
 	return observation, err
 }
 
-func (o *genericOperations) apiForAccount(ctx restate.Context, account string) (IGWAPI, string, error) {
+func (o *genericOperations) apiForAccount(ctx restate.Context, account string, region string) (IGWAPI, string, error) {
 	if o == nil || o.auth == nil || o.apiFactory == nil {
 		return nil, "", fmt.Errorf("InternetGateway driver is not configured with an auth registry")
 	}
-	cfg, err := o.auth.GetCredentials(ctx, account)
+	cfg, err := authservice.ResolveAWSConfig(ctx, o.auth, account, region)
 	if err != nil {
 		return nil, "", fmt.Errorf("resolve internet gateway account %q: %w", account, err)
 	}

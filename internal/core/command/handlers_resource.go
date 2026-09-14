@@ -286,6 +286,7 @@ func (s *PraxisCommandService) Import(ctx restate.Context, req ImportRequest) (I
 			ResourceID: req.ResourceID,
 			Mode:       req.Mode,
 			Account:    account,
+			Region:     req.Region,
 		},
 	})
 	if err != nil {

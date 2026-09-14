@@ -38,13 +38,15 @@ func newGenericACMCertificateDriverWithFactory(auth authservice.AuthClient, fact
 		},
 		Operations: ops,
 		Prepare: func(ctx restate.ObjectContext, spec ACMCertificateSpec) (ACMCertificateSpec, error) {
-			_, region, err := ops.apiForAccount(ctx, spec.Account)
+			_, region, err := ops.apiForAccount(ctx, spec.Account, spec.Region)
 			if err != nil {
 				return ACMCertificateSpec{}, drivers.ClassifyCredentialError(err)
 			}
 			spec = applyDefaults(spec)
 			if strings.TrimSpace(spec.Region) == "" {
-				spec.Region = region
+				if spec.Region == "" {
+					spec.Region = region
+				}
 			}
 			spec.ManagedKey = restate.Key(ctx)
 			spec.Tags = drivers.FilterPraxisTags(spec.Tags)
@@ -54,6 +56,9 @@ func newGenericACMCertificateDriverWithFactory(auth authservice.AuthClient, fact
 		DesiredFromObserved: func(ref types.ImportRef, observed ObservedState) ACMCertificateSpec {
 			spec := specFromObserved(observed)
 			spec.Account = ref.Account
+			if ref.Region != "" {
+				spec.Region = ref.Region
+			}
 			return spec
 		},
 		OutputsFromObserved: func(observed ObservedState, seed ACMCertificateOutputs) ACMCertificateOutputs {
@@ -69,7 +74,7 @@ func newGenericACMCertificateDriverWithFactory(auth authservice.AuthClient, fact
 }
 
 func (o *genericCertificateOperations) Observe(ctx restate.ObjectContext, desired ACMCertificateSpec, outputs ACMCertificateOutputs) (kernel.Observation[ObservedState], error) {
-	api, _, err := o.apiForAccount(ctx, desired.Account)
+	api, _, err := o.apiForAccount(ctx, desired.Account, desired.Region)
 	if err != nil {
 		return kernel.Observation[ObservedState]{}, drivers.ClassifyCredentialError(err)
 	}
@@ -86,7 +91,7 @@ func (o *genericCertificateOperations) Observe(ctx restate.ObjectContext, desire
 }
 
 func (o *genericCertificateOperations) Create(ctx restate.ObjectContext, desired ACMCertificateSpec) (kernel.CreateResult[ACMCertificateOutputs], error) {
-	api, _, err := o.apiForAccount(ctx, desired.Account)
+	api, _, err := o.apiForAccount(ctx, desired.Account, desired.Region)
 	if err != nil {
 		return kernel.CreateResult[ACMCertificateOutputs]{}, drivers.ClassifyCredentialError(err)
 	}
@@ -103,7 +108,7 @@ func (o *genericCertificateOperations) Converge(ctx restate.ObjectContext, desir
 	if err := validateImmutableFields(desired, observed); err != nil {
 		return currentOutputs, drivers.ReplacementRequired(fmt.Errorf("ACM certificate identity is immutable: %w; delete and reprovision", err))
 	}
-	api, _, err := o.apiForAccount(ctx, desired.Account)
+	api, _, err := o.apiForAccount(ctx, desired.Account, desired.Region)
 	if err != nil {
 		return currentOutputs, drivers.ClassifyCredentialError(err)
 	}
@@ -129,7 +134,7 @@ func (o *genericCertificateOperations) Delete(ctx restate.ObjectContext, desired
 	if certificateArn == "" {
 		return nil
 	}
-	api, _, err := o.apiForAccount(ctx, desired.Account)
+	api, _, err := o.apiForAccount(ctx, desired.Account, desired.Region)
 	if err != nil {
 		return drivers.ClassifyCredentialError(err)
 	}
@@ -144,7 +149,7 @@ func (o *genericCertificateOperations) Delete(ctx restate.ObjectContext, desired
 }
 
 func (o *genericCertificateOperations) Import(ctx restate.ObjectContext, ref types.ImportRef) (kernel.Observation[ObservedState], error) {
-	api, _, err := o.apiForAccount(ctx, ref.Account)
+	api, _, err := o.apiForAccount(ctx, ref.Account, ref.Region)
 	if err != nil {
 		return kernel.Observation[ObservedState]{}, drivers.ClassifyCredentialError(err)
 	}
@@ -167,11 +172,11 @@ func observeCertificate(ctx restate.ObjectContext, api CertificateAPI, certifica
 	}, classifyCertificateObserve)
 }
 
-func (o *genericCertificateOperations) apiForAccount(ctx restate.Context, account string) (CertificateAPI, string, error) {
+func (o *genericCertificateOperations) apiForAccount(ctx restate.Context, account string, region string) (CertificateAPI, string, error) {
 	if o == nil || o.auth == nil || o.apiFactory == nil {
 		return nil, "", fmt.Errorf("ACMCertificate driver is not configured with an auth registry")
 	}
-	cfg, err := o.auth.GetCredentials(ctx, account)
+	cfg, err := authservice.ResolveAWSConfig(ctx, o.auth, account, region)
 	if err != nil {
 		return nil, "", fmt.Errorf("resolve ACM account %q: %w", account, err)
 	}

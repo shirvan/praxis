@@ -222,9 +222,9 @@ func (s *PraxisCommandService) workspaceRequiresApproval(ctx restate.Context, re
 // resolved secret values are journaled exactly once and replayed without
 // re-fetching on retries.
 
-func (s *PraxisCommandService) newSSMResolver(ctx restate.Context, accountName string) (restate.Context, *resolver.RestateSSMResolver, error) {
+func (s *PraxisCommandService) newSSMResolver(ctx restate.Context, accountName, region string) (restate.Context, *resolver.RestateSSMResolver, error) {
 	ctx = authservice.WithCredentialScope(ctx)
-	awsCfg, err := s.auth.GetCredentials(ctx, accountName)
+	awsCfg, err := authservice.ResolveAWSConfig(ctx, s.auth, accountName, region)
 	if err != nil {
 		return ctx, nil, fmt.Errorf("resolve AWS config for account %q: %w", accountName, err)
 	}

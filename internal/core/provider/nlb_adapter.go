@@ -23,6 +23,8 @@ func nlbDescriptor() GenericDescriptor[nlb.NLBSpec, nlb.NLBOutputs, nlb.Observed
 	return GenericDescriptor[nlb.NLBSpec, nlb.NLBOutputs, nlb.ObservedState]{
 		Kind:  nlb.ServiceName,
 		Scope: KeyScopeRegion,
+
+		RegionFromSpec: func(spec nlb.NLBSpec) string { return spec.Region },
 		DecodeSpec: func(raw json.RawMessage, metadataName string) (nlb.NLBSpec, error) {
 			var spec nlb.NLBSpec
 			if err := json.Unmarshal(raw, &spec); err != nil {

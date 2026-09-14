@@ -32,6 +32,8 @@ func amiDescriptor(staticAPI ami.AMIAPI) GenericDescriptor[ami.AMISpec, ami.AMIO
 		Kind:  ami.ServiceName,
 		Scope: KeyScopeRegion,
 
+		RegionFromSpec: func(spec ami.AMISpec) string { return spec.Region },
+
 		DecodeSpec: func(spec json.RawMessage, metadataName string) (ami.AMISpec, error) {
 			var parsed ami.AMISpec
 			if err := json.Unmarshal(spec, &parsed); err != nil {

@@ -31,6 +31,8 @@ func ec2Descriptor() GenericDescriptor[ec2.EC2InstanceSpec, ec2.EC2InstanceOutpu
 		Kind:  ec2.ServiceName,
 		Scope: KeyScopeRegion,
 
+		RegionFromSpec: func(spec ec2.EC2InstanceSpec) string { return spec.Region },
+
 		DecodeSpec: func(spec json.RawMessage, metadataName string) (ec2.EC2InstanceSpec, error) {
 			var parsed ec2.EC2InstanceSpec
 			if err := json.Unmarshal(spec, &parsed); err != nil {

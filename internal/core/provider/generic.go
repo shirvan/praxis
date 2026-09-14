@@ -85,6 +85,10 @@ type GenericDescriptor[S any, O any, Obs any] struct {
 	// alias and, for drivers that track it, the canonical managed key.
 	PrepareSpec func(spec S, key, account string) S
 
+	// RegionFromSpec selects the explicit AWS region for a regional resource.
+	// Nil denotes a global resource, which uses the account's configured default.
+	RegionFromSpec func(spec S) string
+
 	// NormalizeOutputs converts the typed driver outputs into the generic map
 	// stored in deployment state and used for expression hydration.
 	NormalizeOutputs func(outputs O) map[string]any
@@ -260,12 +264,11 @@ func (a *GenericAdapter[S, O, Obs]) Plan(ctx restate.Context, key string, accoun
 	if !shouldProbe {
 		return planCreate(desired, a.desc.SensitiveFields)
 	}
-
 	if a.staticProbe == nil {
 		ctx = authservice.WithCredentialScope(ctx)
 	}
 
-	probe, err := a.planProbe(ctx, account)
+	probe, err := a.planProbe(ctx, account, a.regionFromSpec(desired))
 	if err != nil {
 		return "", nil, err
 	}
@@ -434,7 +437,6 @@ func (a *GenericAdapter[S, O, Obs]) Lookup(ctx restate.Context, account string, 
 	if a.staticLookupProbe == nil {
 		ctx = authservice.WithCredentialScope(ctx)
 	}
-
 	probe, effectiveRegion, err := a.lookupProbe(ctx, account, filter.Region)
 	if err != nil {
 		return nil, err
@@ -486,14 +488,14 @@ func classifyLookupProbeError(err error) error {
 // planProbe resolves the describe function for plan-time lookups: the static
 // test probe when set, otherwise a fresh probe built from the account's
 // resolved AWS credentials.
-func (a *GenericAdapter[S, O, Obs]) planProbe(ctx restate.Context, account string) (PlanProbeFunc[S, O, Obs], error) {
+func (a *GenericAdapter[S, O, Obs]) planProbe(ctx restate.Context, account, region string) (PlanProbeFunc[S, O, Obs], error) {
 	if a.staticProbe != nil {
 		return a.staticProbe, nil
 	}
 	if a.auth == nil || a.desc.NewPlanProbe == nil {
 		return nil, fmt.Errorf("%s adapter planning API is not configured", a.Kind())
 	}
-	awsCfg, err := a.auth.GetCredentials(ctx, account)
+	awsCfg, err := authservice.ResolveAWSConfig(ctx, a.auth, account, region)
 	if err != nil {
 		return nil, fmt.Errorf("resolve %s planning account %q: %w", a.Kind(), account, err)
 	}
@@ -507,7 +509,7 @@ func (a *GenericAdapter[S, O, Obs]) lookupProbe(ctx restate.Context, account, re
 	if a.auth == nil || a.desc.NewLookupProbe == nil {
 		return nil, "", restate.TerminalError(fmt.Errorf("data source lookup is not supported for %q", a.Kind()), 501)
 	}
-	awsCfg, err := a.auth.GetCredentials(ctx, account)
+	awsCfg, err := authservice.ResolveAWSConfig(ctx, a.auth, account, region)
 	if err != nil {
 		return nil, "", fmt.Errorf("resolve %s lookup account %q: %w", a.Kind(), account, err)
 	}
@@ -515,6 +517,13 @@ func (a *GenericAdapter[S, O, Obs]) lookupProbe(ctx restate.Context, account, re
 		awsCfg.Region = strings.TrimSpace(region)
 	}
 	return a.desc.NewLookupProbe(awsCfg), awsCfg.Region, nil
+}
+
+func (a *GenericAdapter[S, O, Obs]) regionFromSpec(spec S) string {
+	if a.desc.RegionFromSpec == nil {
+		return ""
+	}
+	return a.desc.RegionFromSpec(spec)
 }
 
 // planCreate renders the OpCreate result for a resource with no prior state.

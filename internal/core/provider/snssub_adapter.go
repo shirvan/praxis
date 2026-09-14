@@ -28,6 +28,8 @@ func snsSubscriptionDescriptor() GenericDescriptor[snssub.SNSSubscriptionSpec, s
 		Kind:  snssub.ServiceName,
 		Scope: KeyScopeCustom,
 
+		RegionFromSpec: func(spec snssub.SNSSubscriptionSpec) string { return spec.Region },
+
 		DecodeSpec: func(spec json.RawMessage, _ string) (snssub.SNSSubscriptionSpec, error) {
 			var parsed snssub.SNSSubscriptionSpec
 			if err := json.Unmarshal(spec, &parsed); err != nil {

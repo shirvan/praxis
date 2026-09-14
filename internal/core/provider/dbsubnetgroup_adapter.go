@@ -28,6 +28,8 @@ func dbSubnetGroupDescriptor() GenericDescriptor[dbsubnetgroup.DBSubnetGroupSpec
 		Kind:  dbsubnetgroup.ServiceName,
 		Scope: KeyScopeRegion,
 
+		RegionFromSpec: func(spec dbsubnetgroup.DBSubnetGroupSpec) string { return spec.Region },
+
 		DecodeSpec: func(rawSpec json.RawMessage, metadataName string) (dbsubnetgroup.DBSubnetGroupSpec, error) {
 			var spec struct {
 				Region      string            `json:"region"`

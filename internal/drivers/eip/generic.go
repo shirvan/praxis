@@ -52,7 +52,7 @@ func newGenericElasticIPDriverWithFactories(
 		Operations: ops,
 		Prepare: func(ctx restate.ObjectContext, spec ElasticIPSpec) (ElasticIPSpec, error) {
 			spec = applyDefaults(spec)
-			if _, _, err := ops.apiForAccount(ctx, spec.Account); err != nil {
+			if _, _, err := ops.apiForAccount(ctx, spec.Account, spec.Region); err != nil {
 				return ElasticIPSpec{}, drivers.ClassifyCredentialError(err)
 			}
 			// Ownership is derived from the Restate object identity. User tags cannot
@@ -65,6 +65,9 @@ func newGenericElasticIPDriverWithFactories(
 		DesiredFromObserved: func(ref types.ImportRef, observed ObservedState) ElasticIPSpec {
 			spec := specFromObserved(observed)
 			spec.Account = ref.Account
+			if ref.Region != "" {
+				spec.Region = ref.Region
+			}
 			spec.Region = observed.Region
 			return spec
 		},
@@ -75,7 +78,7 @@ func newGenericElasticIPDriverWithFactories(
 }
 
 func (o *genericOperations) Observe(ctx restate.ObjectContext, desired ElasticIPSpec, outputs ElasticIPOutputs) (kernel.Observation[ObservedState], error) {
-	api, cfg, err := o.apiForAccount(ctx, desired.Account)
+	api, cfg, err := o.apiForAccount(ctx, desired.Account, desired.Region)
 	if err != nil {
 		return kernel.Observation[ObservedState]{}, drivers.ClassifyCredentialError(err)
 	}
@@ -107,7 +110,7 @@ func (o *genericOperations) Observe(ctx restate.ObjectContext, desired ElasticIP
 }
 
 func (o *genericOperations) Create(ctx restate.ObjectContext, desired ElasticIPSpec) (kernel.CreateResult[ElasticIPOutputs], error) {
-	api, _, err := o.apiForAccount(ctx, desired.Account)
+	api, _, err := o.apiForAccount(ctx, desired.Account, desired.Region)
 	if err != nil {
 		return kernel.CreateResult[ElasticIPOutputs]{}, drivers.ClassifyCredentialError(err)
 	}
@@ -141,7 +144,7 @@ func (o *genericOperations) ConvergeProvisionChange(_ restate.ObjectContext, pre
 
 func (o *genericOperations) Converge(ctx restate.ObjectContext, desired ElasticIPSpec, observed ObservedState, currentOutputs ElasticIPOutputs) (ElasticIPOutputs, error) {
 	if !drivers.TagsMatch(desired.Tags, observed.Tags) {
-		api, _, err := o.apiForAccount(ctx, desired.Account)
+		api, _, err := o.apiForAccount(ctx, desired.Account, desired.Region)
 		if err != nil {
 			return currentOutputs, drivers.ClassifyCredentialError(err)
 		}
@@ -160,7 +163,7 @@ func (o *genericOperations) Delete(ctx restate.ObjectContext, desired ElasticIPS
 	if allocationID == "" {
 		return nil
 	}
-	api, _, err := o.apiForAccount(ctx, desired.Account)
+	api, _, err := o.apiForAccount(ctx, desired.Account, desired.Region)
 	if err != nil {
 		return drivers.ClassifyCredentialError(err)
 	}
@@ -181,7 +184,7 @@ func (o *genericOperations) Delete(ctx restate.ObjectContext, desired ElasticIPS
 }
 
 func (o *genericOperations) Import(ctx restate.ObjectContext, ref types.ImportRef) (kernel.Observation[ObservedState], error) {
-	api, cfg, err := o.apiForAccount(ctx, ref.Account)
+	api, cfg, err := o.apiForAccount(ctx, ref.Account, ref.Region)
 	if err != nil {
 		return kernel.Observation[ObservedState]{}, drivers.ClassifyCredentialError(err)
 	}
@@ -211,11 +214,11 @@ func (o *genericOperations) observeAddress(ctx restate.ObjectContext, api EIPAPI
 	return observation, nil
 }
 
-func (o *genericOperations) apiForAccount(ctx restate.Context, account string) (EIPAPI, aws.Config, error) {
+func (o *genericOperations) apiForAccount(ctx restate.Context, account string, region string) (EIPAPI, aws.Config, error) {
 	if o == nil || o.auth == nil || o.apiFactory == nil {
 		return nil, aws.Config{}, fmt.Errorf("ElasticIP driver is not configured with an auth registry")
 	}
-	cfg, err := o.auth.GetCredentials(ctx, account)
+	cfg, err := authservice.ResolveAWSConfig(ctx, o.auth, account, region)
 	if err != nil {
 		return nil, aws.Config{}, fmt.Errorf("resolve Elastic IP account %q: %w", account, err)
 	}

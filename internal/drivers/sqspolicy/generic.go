@@ -39,7 +39,7 @@ func newGenericSQSQueuePolicyDriverWithFactory(auth authservice.AuthClient, fact
 		},
 		Operations: ops,
 		Prepare: func(ctx restate.ObjectContext, spec SQSQueuePolicySpec) (SQSQueuePolicySpec, error) {
-			_, region, err := ops.apiForAccount(ctx, spec.Account)
+			_, region, err := ops.apiForAccount(ctx, spec.Account, spec.Region)
 			if err != nil {
 				return SQSQueuePolicySpec{}, drivers.ClassifyCredentialError(err)
 			}
@@ -47,19 +47,20 @@ func newGenericSQSQueuePolicyDriverWithFactory(auth authservice.AuthClient, fact
 			spec.QueueName = strings.TrimSpace(spec.QueueName)
 			spec.Policy = strings.TrimSpace(spec.Policy)
 			if spec.Region == "" {
-				spec.Region = region
-			}
-			if region != "" && spec.Region != region {
-				return SQSQueuePolicySpec{}, restate.TerminalError(fmt.Errorf(
-					"region %q does not match account region %q", spec.Region, region,
-				), 400)
+				if spec.Region == "" {
+					spec.Region = region
+				}
 			}
 			return spec, nil
 		},
 		Validate: validateSpec,
 		DesiredFromObserved: func(ref types.ImportRef, observed ObservedState) SQSQueuePolicySpec {
+			region := ref.Region
+			if region == "" {
+				region = regionFromQueueARN(observed.QueueArn)
+			}
 			return SQSQueuePolicySpec{
-				Account: ref.Account, Region: regionFromQueueARN(observed.QueueArn),
+				Account: ref.Account, Region: region,
 				QueueName: queueNameFromURL(observed.QueueUrl), Policy: observed.Policy,
 			}
 		},
@@ -70,7 +71,7 @@ func newGenericSQSQueuePolicyDriverWithFactory(auth authservice.AuthClient, fact
 }
 
 func (o *genericOperations) Observe(ctx restate.ObjectContext, desired SQSQueuePolicySpec, outputs SQSQueuePolicyOutputs) (kernel.Observation[ObservedState], error) {
-	api, _, err := o.apiForAccount(ctx, desired.Account)
+	api, _, err := o.apiForAccount(ctx, desired.Account, desired.Region)
 	if err != nil {
 		return kernel.Observation[ObservedState]{}, drivers.ClassifyCredentialError(err)
 	}
@@ -85,7 +86,7 @@ func (o *genericOperations) Observe(ctx restate.ObjectContext, desired SQSQueueP
 }
 
 func (o *genericOperations) Create(ctx restate.ObjectContext, desired SQSQueuePolicySpec) (kernel.CreateResult[SQSQueuePolicyOutputs], error) {
-	api, _, err := o.apiForAccount(ctx, desired.Account)
+	api, _, err := o.apiForAccount(ctx, desired.Account, desired.Region)
 	if err != nil {
 		return kernel.CreateResult[SQSQueuePolicyOutputs]{}, drivers.ClassifyCredentialError(err)
 	}
@@ -114,7 +115,7 @@ func (o *genericOperations) Converge(ctx restate.ObjectContext, desired SQSQueue
 	if policiesEqual(desired.Policy, observed.Policy) {
 		return currentOutputs, nil
 	}
-	api, _, err := o.apiForAccount(ctx, desired.Account)
+	api, _, err := o.apiForAccount(ctx, desired.Account, desired.Region)
 	if err != nil {
 		return currentOutputs, drivers.ClassifyCredentialError(err)
 	}
@@ -125,7 +126,7 @@ func (o *genericOperations) Converge(ctx restate.ObjectContext, desired SQSQueue
 }
 
 func (o *genericOperations) Delete(ctx restate.ObjectContext, desired SQSQueuePolicySpec, outputs SQSQueuePolicyOutputs) error {
-	api, _, err := o.apiForAccount(ctx, desired.Account)
+	api, _, err := o.apiForAccount(ctx, desired.Account, desired.Region)
 	if err != nil {
 		return drivers.ClassifyCredentialError(err)
 	}
@@ -151,7 +152,7 @@ func (o *genericOperations) Delete(ctx restate.ObjectContext, desired SQSQueuePo
 }
 
 func (o *genericOperations) Import(ctx restate.ObjectContext, ref types.ImportRef) (kernel.Observation[ObservedState], error) {
-	api, region, err := o.apiForAccount(ctx, ref.Account)
+	api, region, err := o.apiForAccount(ctx, ref.Account, ref.Region)
 	if err != nil {
 		return kernel.Observation[ObservedState]{}, drivers.ClassifyCredentialError(err)
 	}
@@ -167,7 +168,7 @@ func (o *genericOperations) Import(ctx restate.ObjectContext, ref types.ImportRe
 			}
 			if region != "" && parsed.Region != region {
 				return kernel.Observation[ObservedState]{}, restate.TerminalError(fmt.Errorf(
-					"queue ARN region %q does not match account region %q", parsed.Region, region,
+					"queue ARN region %q does not match requested region %q", parsed.Region, region,
 				), 400)
 			}
 			resourceID = parsed.Resource
@@ -204,11 +205,11 @@ func observePolicy(ctx restate.ObjectContext, api PolicyAPI, queueURL string) (k
 	}, classifyPolicyObserve)
 }
 
-func (o *genericOperations) apiForAccount(ctx restate.ObjectContext, account string) (PolicyAPI, string, error) {
+func (o *genericOperations) apiForAccount(ctx restate.ObjectContext, account string, region string) (PolicyAPI, string, error) {
 	if o == nil || o.auth == nil || o.apiFactory == nil {
 		return nil, "", fmt.Errorf("SQSQueuePolicy driver is not configured with an auth registry")
 	}
-	cfg, err := o.auth.GetCredentials(ctx, account)
+	cfg, err := authservice.ResolveAWSConfig(ctx, o.auth, account, region)
 	if err != nil {
 		return nil, "", fmt.Errorf("resolve SQS account %q: %w", account, err)
 	}

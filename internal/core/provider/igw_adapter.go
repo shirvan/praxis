@@ -27,6 +27,8 @@ func igwDescriptor() GenericDescriptor[igw.IGWSpec, igw.IGWOutputs, igw.Observed
 		Kind:  igw.ServiceName,
 		Scope: KeyScopeRegion,
 
+		RegionFromSpec: func(spec igw.IGWSpec) string { return spec.Region },
+
 		DecodeSpec: func(spec json.RawMessage, metadataName string) (igw.IGWSpec, error) {
 			var parsed igw.IGWSpec
 			if err := json.Unmarshal(spec, &parsed); err != nil {

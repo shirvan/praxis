@@ -27,6 +27,8 @@ func lambdaPermissionDescriptor() GenericDescriptor[lambdaperm.LambdaPermissionS
 		Kind:  lambdaperm.ServiceName,
 		Scope: KeyScopeRegion,
 
+		RegionFromSpec: func(spec lambdaperm.LambdaPermissionSpec) string { return spec.Region },
+
 		DecodeSpec: func(rawSpec json.RawMessage, metadataName string) (lambdaperm.LambdaPermissionSpec, error) {
 			var spec lambdaperm.LambdaPermissionSpec
 			if err := json.Unmarshal(rawSpec, &spec); err != nil {

@@ -31,6 +31,8 @@ func ebsDescriptor() GenericDescriptor[ebs.EBSVolumeSpec, ebs.EBSVolumeOutputs, 
 		Kind:  ebs.ServiceName,
 		Scope: KeyScopeRegion,
 
+		RegionFromSpec: func(spec ebs.EBSVolumeSpec) string { return spec.Region },
+
 		DecodeSpec: func(spec json.RawMessage, metadataName string) (ebs.EBSVolumeSpec, error) {
 			var parsed ebs.EBSVolumeSpec
 			if err := json.Unmarshal(spec, &parsed); err != nil {

@@ -290,6 +290,7 @@ resources: {
 		kind:       "SecurityGroup"
 		metadata: name: "\(_naming.prefix)-alb-sg"
 		spec: {
+			region: _naming.region
 			groupName:   "\(_naming.prefix)-alb-sg"
 			description: "ALB — HTTP/HTTPS from internet"
 			vpcId:       "${resources.vpc.outputs.vpcId}"
@@ -307,6 +308,7 @@ resources: {
 		kind:       "SecurityGroup"
 		metadata: name: "\(_naming.prefix)-app-sg"
 		spec: {
+			region: _naming.region
 			groupName:   "\(_naming.prefix)-app-sg"
 			description: "App tier — port 8080 from VPC CIDR only"
 			vpcId:       "${resources.vpc.outputs.vpcId}"
@@ -326,6 +328,7 @@ resources: {
 		kind:       "SecurityGroup"
 		metadata: name: "\(_naming.prefix)-data-sg"
 		spec: {
+			region: _naming.region
 			groupName:   "\(_naming.prefix)-data-sg"
 			description: "Data tier — PostgreSQL from app subnets only"
 			vpcId:       "${resources.vpc.outputs.vpcId}"

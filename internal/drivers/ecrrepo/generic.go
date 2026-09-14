@@ -40,12 +40,14 @@ func newGenericECRRepositoryDriverWithFactory(auth authservice.AuthClient, facto
 		},
 		Operations: ops,
 		Prepare: func(ctx restate.ObjectContext, spec ECRRepositorySpec) (ECRRepositorySpec, error) {
-			_, region, err := ops.apiForAccount(ctx, spec.Account)
+			_, region, err := ops.apiForAccount(ctx, spec.Account, spec.Region)
 			if err != nil {
 				return ECRRepositorySpec{}, drivers.ClassifyCredentialError(err)
 			}
 			spec = applyDefaults(spec)
-			spec.Region = region
+			if spec.Region == "" {
+				spec.Region = region
+			}
 			spec.ManagedKey = restate.Key(ctx)
 			return spec, nil
 		},
@@ -53,6 +55,9 @@ func newGenericECRRepositoryDriverWithFactory(auth authservice.AuthClient, facto
 		DesiredFromObserved: func(ref types.ImportRef, observed ObservedState) ECRRepositorySpec {
 			spec := specFromObserved(observed)
 			spec.Account = ref.Account
+			if ref.Region != "" {
+				spec.Region = ref.Region
+			}
 			return spec
 		},
 		OutputsFromObserved: func(observed ObservedState, _ ECRRepositoryOutputs) ECRRepositoryOutputs {
@@ -71,7 +76,7 @@ func (o *genericOperations) Observe(ctx restate.ObjectContext, desired ECRReposi
 	if name == "" {
 		return kernel.Observation[ObservedState]{}, nil
 	}
-	api, _, err := o.apiForAccount(ctx, desired.Account)
+	api, _, err := o.apiForAccount(ctx, desired.Account, desired.Region)
 	if err != nil {
 		return kernel.Observation[ObservedState]{}, drivers.ClassifyCredentialError(err)
 	}
@@ -79,7 +84,7 @@ func (o *genericOperations) Observe(ctx restate.ObjectContext, desired ECRReposi
 }
 
 func (o *genericOperations) Create(ctx restate.ObjectContext, desired ECRRepositorySpec) (kernel.CreateResult[ECRRepositoryOutputs], error) {
-	api, _, err := o.apiForAccount(ctx, desired.Account)
+	api, _, err := o.apiForAccount(ctx, desired.Account, desired.Region)
 	if err != nil {
 		return kernel.CreateResult[ECRRepositoryOutputs]{}, drivers.ClassifyCredentialError(err)
 	}
@@ -110,7 +115,7 @@ func (o *genericOperations) Converge(ctx restate.ObjectContext, desired ECRRepos
 			observed.RepositoryArn,
 		))
 	}
-	api, _, err := o.apiForAccount(ctx, desired.Account)
+	api, _, err := o.apiForAccount(ctx, desired.Account, desired.Region)
 	if err != nil {
 		return currentOutputs, drivers.ClassifyCredentialError(err)
 	}
@@ -163,7 +168,7 @@ func (o *genericOperations) Delete(ctx restate.ObjectContext, desired ECRReposit
 	if name == "" {
 		return nil
 	}
-	api, _, err := o.apiForAccount(ctx, desired.Account)
+	api, _, err := o.apiForAccount(ctx, desired.Account, desired.Region)
 	if err != nil {
 		return drivers.ClassifyCredentialError(err)
 	}
@@ -178,7 +183,7 @@ func (o *genericOperations) Delete(ctx restate.ObjectContext, desired ECRReposit
 }
 
 func (o *genericOperations) Import(ctx restate.ObjectContext, ref types.ImportRef) (kernel.Observation[ObservedState], error) {
-	api, _, err := o.apiForAccount(ctx, ref.Account)
+	api, _, err := o.apiForAccount(ctx, ref.Account, ref.Region)
 	if err != nil {
 		return kernel.Observation[ObservedState]{}, drivers.ClassifyCredentialError(err)
 	}
@@ -198,11 +203,11 @@ func observeRepository(ctx restate.ObjectContext, api RepositoryAPI, name string
 	}, classifyRepositoryObserve)
 }
 
-func (o *genericOperations) apiForAccount(ctx restate.Context, account string) (RepositoryAPI, string, error) {
+func (o *genericOperations) apiForAccount(ctx restate.Context, account string, region string) (RepositoryAPI, string, error) {
 	if o == nil || o.auth == nil || o.apiFactory == nil {
 		return nil, "", fmt.Errorf("ECRRepository driver is not configured with an auth registry")
 	}
-	cfg, err := o.auth.GetCredentials(ctx, account)
+	cfg, err := authservice.ResolveAWSConfig(ctx, o.auth, account, region)
 	if err != nil {
 		return nil, "", fmt.Errorf("resolve ECR repository account %q: %w", account, err)
 	}

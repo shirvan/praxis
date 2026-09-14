@@ -35,13 +35,15 @@ func newGenericLambdaFunctionDriverWithFactory(auth authservice.AuthClient, fact
 		Capabilities: kernel.Capabilities{Declared: true, Import: true, ObservedMode: true, Delete: true, Readiness: true},
 		Operations:   ops,
 		Prepare: func(ctx restate.ObjectContext, spec LambdaFunctionSpec) (LambdaFunctionSpec, error) {
-			_, region, err := ops.apiForAccount(ctx, spec.Account)
+			_, region, err := ops.apiForAccount(ctx, spec.Account, spec.Region)
 			if err != nil {
 				return LambdaFunctionSpec{}, drivers.ClassifyCredentialError(err)
 			}
 			spec = applyDefaults(spec)
 			if spec.Region == "" {
-				spec.Region = region
+				if spec.Region == "" {
+					spec.Region = region
+				}
 			}
 			spec.ManagedKey = restate.Key(ctx)
 			spec.Tags = drivers.FilterPraxisTags(spec.Tags)
@@ -58,6 +60,9 @@ func newGenericLambdaFunctionDriverWithFactory(auth authservice.AuthClient, fact
 		DesiredFromObserved: func(ref types.ImportRef, observed ObservedState) LambdaFunctionSpec {
 			spec := specFromObserved(observed)
 			spec.Account = ref.Account
+			if ref.Region != "" {
+				spec.Region = ref.Region
+			}
 			return spec
 		},
 		OutputsFromObserved: func(observed ObservedState, _ LambdaFunctionOutputs) LambdaFunctionOutputs {
@@ -88,7 +93,7 @@ func (o *genericOperations) Observe(ctx restate.ObjectContext, desired LambdaFun
 	if name == "" {
 		return kernel.Observation[ObservedState]{}, nil
 	}
-	api, _, err := o.apiForAccount(ctx, desired.Account)
+	api, _, err := o.apiForAccount(ctx, desired.Account, desired.Region)
 	if err != nil {
 		return kernel.Observation[ObservedState]{}, drivers.ClassifyCredentialError(err)
 	}
@@ -103,7 +108,7 @@ func (o *genericOperations) Observe(ctx restate.ObjectContext, desired LambdaFun
 }
 
 func (o *genericOperations) Create(ctx restate.ObjectContext, desired LambdaFunctionSpec) (kernel.CreateResult[LambdaFunctionOutputs], error) {
-	api, _, err := o.apiForAccount(ctx, desired.Account)
+	api, _, err := o.apiForAccount(ctx, desired.Account, desired.Region)
 	if err != nil {
 		return kernel.CreateResult[LambdaFunctionOutputs]{}, drivers.ClassifyCredentialError(err)
 	}
@@ -137,7 +142,7 @@ func (o *genericOperations) ConvergeProvisionChange(ctx restate.ObjectContext, p
 	if !codeSpecChanged(previous.Code, next.Code) {
 		return currentOutputs, nil
 	}
-	api, _, err := o.apiForAccount(ctx, next.Account)
+	api, _, err := o.apiForAccount(ctx, next.Account, next.Region)
 	if err != nil {
 		return currentOutputs, drivers.ClassifyCredentialError(err)
 	}
@@ -156,7 +161,7 @@ func (o *genericOperations) Converge(ctx restate.ObjectContext, desired LambdaFu
 	if owner := observed.Tags["praxis:managed-key"]; owner != "" && owner != desired.ManagedKey {
 		return currentOutputs, restate.TerminalError(fmt.Errorf("lambda function is owned by Praxis object %q", owner), 409)
 	}
-	api, _, err := o.apiForAccount(ctx, desired.Account)
+	api, _, err := o.apiForAccount(ctx, desired.Account, desired.Region)
 	if err != nil {
 		return currentOutputs, drivers.ClassifyCredentialError(err)
 	}
@@ -186,7 +191,7 @@ func (o *genericOperations) Delete(ctx restate.ObjectContext, desired LambdaFunc
 	if name == "" {
 		return nil
 	}
-	api, _, err := o.apiForAccount(ctx, desired.Account)
+	api, _, err := o.apiForAccount(ctx, desired.Account, desired.Region)
 	if err != nil {
 		return drivers.ClassifyCredentialError(err)
 	}
@@ -208,7 +213,7 @@ func (o *genericOperations) Delete(ctx restate.ObjectContext, desired LambdaFunc
 }
 
 func (o *genericOperations) Import(ctx restate.ObjectContext, ref types.ImportRef) (kernel.Observation[ObservedState], error) {
-	api, _, err := o.apiForAccount(ctx, ref.Account)
+	api, _, err := o.apiForAccount(ctx, ref.Account, ref.Region)
 	if err != nil {
 		return kernel.Observation[ObservedState]{}, drivers.ClassifyCredentialError(err)
 	}
@@ -233,11 +238,11 @@ func waitFunctionStable(ctx restate.ObjectContext, api LambdaAPI, name string) e
 	}, classifyLambdaMutation)
 	return err
 }
-func (o *genericOperations) apiForAccount(ctx restate.Context, account string) (LambdaAPI, string, error) {
+func (o *genericOperations) apiForAccount(ctx restate.Context, account string, region string) (LambdaAPI, string, error) {
 	if o == nil || o.auth == nil || o.apiFactory == nil {
 		return nil, "", fmt.Errorf("lambda function driver is not configured")
 	}
-	cfg, err := o.auth.GetCredentials(ctx, account)
+	cfg, err := authservice.ResolveAWSConfig(ctx, o.auth, account, region)
 	if err != nil {
 		return nil, "", fmt.Errorf("resolve Lambda account %q: %w", account, err)
 	}

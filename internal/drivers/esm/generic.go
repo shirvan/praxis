@@ -32,13 +32,15 @@ func newGenericEventSourceMappingDriverWithFactory(auth authservice.AuthClient, 
 		Capabilities: kernel.Capabilities{Declared: true, Import: true, ObservedMode: true, Delete: true, Readiness: true},
 		Operations:   ops,
 		Prepare: func(ctx restate.ObjectContext, spec EventSourceMappingSpec) (EventSourceMappingSpec, error) {
-			_, region, err := ops.apiForAccount(ctx, spec.Account)
+			_, region, err := ops.apiForAccount(ctx, spec.Account, spec.Region)
 			if err != nil {
 				return EventSourceMappingSpec{}, drivers.ClassifyCredentialError(err)
 			}
 			spec = applyDefaults(spec)
 			if spec.Region == "" {
-				spec.Region = region
+				if spec.Region == "" {
+					spec.Region = region
+				}
 			}
 			spec.ManagedKey = restate.Key(ctx)
 			return spec, nil
@@ -53,6 +55,9 @@ func newGenericEventSourceMappingDriverWithFactory(auth authservice.AuthClient, 
 		DesiredFromObserved: func(ref types.ImportRef, observed ObservedState) EventSourceMappingSpec {
 			spec := specFromObserved(observed)
 			spec.Account = ref.Account
+			if ref.Region != "" {
+				spec.Region = ref.Region
+			}
 			return spec
 		},
 		OutputsFromObserved: func(observed ObservedState, _ EventSourceMappingOutputs) EventSourceMappingOutputs {
@@ -74,7 +79,7 @@ func newGenericEventSourceMappingDriverWithFactory(auth authservice.AuthClient, 
 }
 
 func (o *genericOperations) Observe(ctx restate.ObjectContext, desired EventSourceMappingSpec, outputs EventSourceMappingOutputs) (kernel.Observation[ObservedState], error) {
-	api, _, err := o.apiForAccount(ctx, desired.Account)
+	api, _, err := o.apiForAccount(ctx, desired.Account, desired.Region)
 	if err != nil {
 		return kernel.Observation[ObservedState]{}, drivers.ClassifyCredentialError(err)
 	}
@@ -93,7 +98,7 @@ func (o *genericOperations) Observe(ctx restate.ObjectContext, desired EventSour
 	return observeMapping(ctx, api, uuid)
 }
 func (o *genericOperations) Create(ctx restate.ObjectContext, desired EventSourceMappingSpec) (kernel.CreateResult[EventSourceMappingOutputs], error) {
-	api, _, err := o.apiForAccount(ctx, desired.Account)
+	api, _, err := o.apiForAccount(ctx, desired.Account, desired.Region)
 	if err != nil {
 		return kernel.CreateResult[EventSourceMappingOutputs]{}, drivers.ClassifyCredentialError(err)
 	}
@@ -124,7 +129,7 @@ func (o *genericOperations) Converge(ctx restate.ObjectContext, desired EventSou
 	if !HasDrift(desired, observed) {
 		return currentOutputs, nil
 	}
-	api, _, err := o.apiForAccount(ctx, desired.Account)
+	api, _, err := o.apiForAccount(ctx, desired.Account, desired.Region)
 	if err != nil {
 		return currentOutputs, drivers.ClassifyCredentialError(err)
 	}
@@ -140,7 +145,7 @@ func (o *genericOperations) Delete(ctx restate.ObjectContext, desired EventSourc
 	if outputs.UUID == "" {
 		return nil
 	}
-	api, _, err := o.apiForAccount(ctx, desired.Account)
+	api, _, err := o.apiForAccount(ctx, desired.Account, desired.Region)
 	if err != nil {
 		return drivers.ClassifyCredentialError(err)
 	}
@@ -163,7 +168,7 @@ func (o *genericOperations) Delete(ctx restate.ObjectContext, desired EventSourc
 	return err
 }
 func (o *genericOperations) Import(ctx restate.ObjectContext, ref types.ImportRef) (kernel.Observation[ObservedState], error) {
-	api, _, err := o.apiForAccount(ctx, ref.Account)
+	api, _, err := o.apiForAccount(ctx, ref.Account, ref.Region)
 	if err != nil {
 		return kernel.Observation[ObservedState]{}, drivers.ClassifyCredentialError(err)
 	}
@@ -181,11 +186,11 @@ func observeMapping(ctx restate.ObjectContext, api ESMAPI, uuid string) (kernel.
 		return kernel.Observation[ObservedState]{Exists: true, Value: observed}, nil
 	}, classifyESMObserve)
 }
-func (o *genericOperations) apiForAccount(ctx restate.Context, account string) (ESMAPI, string, error) {
+func (o *genericOperations) apiForAccount(ctx restate.Context, account string, region string) (ESMAPI, string, error) {
 	if o == nil || o.auth == nil || o.apiFactory == nil {
 		return nil, "", fmt.Errorf("event source mapping driver is not configured")
 	}
-	cfg, err := o.auth.GetCredentials(ctx, account)
+	cfg, err := authservice.ResolveAWSConfig(ctx, o.auth, account, region)
 	if err != nil {
 		return nil, "", fmt.Errorf("resolve event source mapping account %q: %w", account, err)
 	}

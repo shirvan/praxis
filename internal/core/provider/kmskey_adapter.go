@@ -28,6 +28,8 @@ func kmsKeyDescriptor() GenericDescriptor[kmskey.KMSKeySpec, kmskey.KMSKeyOutput
 		Kind:  kmskey.ServiceName,
 		Scope: KeyScopeRegion,
 
+		RegionFromSpec: func(spec kmskey.KMSKeySpec) string { return spec.Region },
+
 		DecodeSpec: func(spec json.RawMessage, metadataName string) (kmskey.KMSKeySpec, error) {
 			var parsed kmskey.KMSKeySpec
 			if err := json.Unmarshal(spec, &parsed); err != nil {

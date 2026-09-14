@@ -27,6 +27,8 @@ func logGroupDescriptor() GenericDescriptor[loggroup.LogGroupSpec, loggroup.LogG
 		Kind:  loggroup.ServiceName,
 		Scope: KeyScopeRegion,
 
+		RegionFromSpec: func(spec loggroup.LogGroupSpec) string { return spec.Region },
+
 		DecodeSpec: func(spec json.RawMessage, metadataName string) (loggroup.LogGroupSpec, error) {
 			var parsed loggroup.LogGroupSpec
 			if err := json.Unmarshal(spec, &parsed); err != nil {

@@ -31,6 +31,8 @@ func rdsInstanceDescriptor() GenericDescriptor[rdsinstance.RDSInstanceSpec, rdsi
 		Kind:  rdsinstance.ServiceName,
 		Scope: KeyScopeRegion,
 
+		RegionFromSpec: func(spec rdsinstance.RDSInstanceSpec) string { return spec.Region },
+
 		DecodeSpec: func(rawSpec json.RawMessage, metadataName string) (rdsinstance.RDSInstanceSpec, error) {
 			var spec struct {
 				Region                     string            `json:"region"`

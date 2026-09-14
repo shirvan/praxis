@@ -36,16 +36,15 @@ func newGenericRDSInstanceDriverWithFactory(auth authservice.AuthClient, factory
 		Capabilities: kernel.Capabilities{Declared: true, Import: true, ObservedMode: true, Delete: true},
 		Operations:   ops,
 		Prepare: func(ctx restate.ObjectContext, spec RDSInstanceSpec) (RDSInstanceSpec, error) {
-			_, region, err := ops.apiForAccount(ctx, spec.Account)
+			_, region, err := ops.apiForAccount(ctx, spec.Account, spec.Region)
 			if err != nil {
 				return RDSInstanceSpec{}, drivers.ClassifyCredentialError(err)
 			}
 			spec = applyDefaults(spec)
 			if spec.Region == "" {
-				spec.Region = region
-			}
-			if region != "" && spec.Region != region {
-				return RDSInstanceSpec{}, restate.TerminalError(fmt.Errorf("region %q does not match account region %q", spec.Region, region), 400)
+				if spec.Region == "" {
+					spec.Region = region
+				}
 			}
 			spec.ManagedKey = restate.Key(ctx)
 			spec.Tags = drivers.FilterPraxisTags(spec.Tags)
@@ -56,6 +55,9 @@ func newGenericRDSInstanceDriverWithFactory(auth authservice.AuthClient, factory
 		DesiredFromObserved: func(ref types.ImportRef, observed ObservedState) RDSInstanceSpec {
 			spec := specFromObserved(observed)
 			spec.Account = ref.Account
+			if ref.Region != "" {
+				spec.Region = ref.Region
+			}
 			spec.Region = observed.Region
 			return spec
 		},
@@ -68,7 +70,7 @@ func newGenericRDSInstanceDriverWithFactory(auth authservice.AuthClient, factory
 }
 
 func (o *genericOperations) Observe(ctx restate.ObjectContext, desired RDSInstanceSpec, outputs RDSInstanceOutputs) (kernel.Observation[ObservedState], error) {
-	api, region, err := o.apiForAccount(ctx, desired.Account)
+	api, region, err := o.apiForAccount(ctx, desired.Account, desired.Region)
 	if err != nil {
 		return kernel.Observation[ObservedState]{}, drivers.ClassifyCredentialError(err)
 	}
@@ -94,7 +96,7 @@ func (o *genericOperations) Observe(ctx restate.ObjectContext, desired RDSInstan
 }
 
 func (o *genericOperations) Create(ctx restate.ObjectContext, desired RDSInstanceSpec) (kernel.CreateResult[RDSInstanceOutputs], error) {
-	api, _, err := o.apiForAccount(ctx, desired.Account)
+	api, _, err := o.apiForAccount(ctx, desired.Account, desired.Region)
 	if err != nil {
 		return kernel.CreateResult[RDSInstanceOutputs]{}, drivers.ClassifyCredentialError(err)
 	}
@@ -128,7 +130,7 @@ func (o *genericOperations) Converge(ctx restate.ObjectContext, desired RDSInsta
 	if desired.AllocatedStorage > 0 && desired.AllocatedStorage < observed.AllocatedStorage {
 		return currentOutputs, drivers.ReplacementRequired(fmt.Errorf("allocatedStorage cannot shrink from %d to %d; delete and reprovision", observed.AllocatedStorage, desired.AllocatedStorage))
 	}
-	api, _, err := o.apiForAccount(ctx, desired.Account)
+	api, _, err := o.apiForAccount(ctx, desired.Account, desired.Region)
 	if err != nil {
 		return currentOutputs, drivers.ClassifyCredentialError(err)
 	}
@@ -161,7 +163,7 @@ func (o *genericOperations) ConvergeProvisionChange(ctx restate.ObjectContext, p
 	if nextDesired.MasterUserPassword == "" || nextDesired.MasterUserPassword == previousDesired.MasterUserPassword {
 		return currentOutputs, nil
 	}
-	api, _, err := o.apiForAccount(ctx, nextDesired.Account)
+	api, _, err := o.apiForAccount(ctx, nextDesired.Account, nextDesired.Region)
 	if err != nil {
 		return currentOutputs, drivers.ClassifyCredentialError(err)
 	}
@@ -184,7 +186,7 @@ func (o *genericOperations) Delete(ctx restate.ObjectContext, desired RDSInstanc
 	if id == "" {
 		return nil
 	}
-	api, _, err := o.apiForAccount(ctx, desired.Account)
+	api, _, err := o.apiForAccount(ctx, desired.Account, desired.Region)
 	if err != nil {
 		return drivers.ClassifyCredentialError(err)
 	}
@@ -218,7 +220,7 @@ func (o *genericOperations) Delete(ctx restate.ObjectContext, desired RDSInstanc
 }
 
 func (o *genericOperations) Import(ctx restate.ObjectContext, ref types.ImportRef) (kernel.Observation[ObservedState], error) {
-	api, region, err := o.apiForAccount(ctx, ref.Account)
+	api, region, err := o.apiForAccount(ctx, ref.Account, ref.Region)
 	if err != nil {
 		return kernel.Observation[ObservedState]{}, drivers.ClassifyCredentialError(err)
 	}
@@ -238,11 +240,11 @@ func observeInstance(ctx restate.ObjectContext, api RDSInstanceAPI, id string) (
 		return kernel.Observation[ObservedState]{Exists: err == nil, Value: observed}, err
 	}, classifyInstanceObserve)
 }
-func (o *genericOperations) apiForAccount(ctx restate.Context, account string) (RDSInstanceAPI, string, error) {
+func (o *genericOperations) apiForAccount(ctx restate.Context, account string, region string) (RDSInstanceAPI, string, error) {
 	if o == nil || o.auth == nil || o.apiFactory == nil {
 		return nil, "", fmt.Errorf("RDS instance driver is not configured")
 	}
-	cfg, err := o.auth.GetCredentials(ctx, account)
+	cfg, err := authservice.ResolveAWSConfig(ctx, o.auth, account, region)
 	if err != nil {
 		return nil, "", fmt.Errorf("resolve RDS account %q: %w", account, err)
 	}

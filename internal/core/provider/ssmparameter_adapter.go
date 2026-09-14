@@ -28,6 +28,8 @@ func ssmParameterDescriptor() GenericDescriptor[ssmparameter.SSMParameterSpec, s
 		Kind:  ssmparameter.ServiceName,
 		Scope: KeyScopeRegion,
 
+		RegionFromSpec: func(spec ssmparameter.SSMParameterSpec) string { return spec.Region },
+
 		DecodeSpec: func(spec json.RawMessage, metadataName string) (ssmparameter.SSMParameterSpec, error) {
 			var parsed ssmparameter.SSMParameterSpec
 			if err := json.Unmarshal(spec, &parsed); err != nil {

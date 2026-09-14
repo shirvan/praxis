@@ -38,7 +38,7 @@ func newGenericDBParameterGroupDriverWithFactory(auth authservice.AuthClient, fa
 		},
 		Operations: ops,
 		Prepare: func(ctx restate.ObjectContext, spec DBParameterGroupSpec) (DBParameterGroupSpec, error) {
-			if _, _, err := ops.apiForAccount(ctx, spec.Account); err != nil {
+			if _, _, err := ops.apiForAccount(ctx, spec.Account, spec.Region); err != nil {
 				return DBParameterGroupSpec{}, drivers.ClassifyCredentialError(err)
 			}
 			spec = applyDefaults(spec)
@@ -50,6 +50,9 @@ func newGenericDBParameterGroupDriverWithFactory(auth authservice.AuthClient, fa
 		DesiredFromObserved: func(ref types.ImportRef, observed ObservedState) DBParameterGroupSpec {
 			spec := specFromObserved(observed)
 			spec.Account = ref.Account
+			if ref.Region != "" {
+				spec.Region = ref.Region
+			}
 			spec.Region = observed.Region
 			return spec
 		},
@@ -62,7 +65,7 @@ func newGenericDBParameterGroupDriverWithFactory(auth authservice.AuthClient, fa
 }
 
 func (o *genericOperations) Observe(ctx restate.ObjectContext, desired DBParameterGroupSpec, outputs DBParameterGroupOutputs) (kernel.Observation[ObservedState], error) {
-	api, _, err := o.apiForAccount(ctx, desired.Account)
+	api, _, err := o.apiForAccount(ctx, desired.Account, desired.Region)
 	if err != nil {
 		return kernel.Observation[ObservedState]{}, drivers.ClassifyCredentialError(err)
 	}
@@ -95,7 +98,7 @@ func (o *genericOperations) Observe(ctx restate.ObjectContext, desired DBParamet
 }
 
 func (o *genericOperations) Create(ctx restate.ObjectContext, desired DBParameterGroupSpec) (kernel.CreateResult[DBParameterGroupOutputs], error) {
-	api, _, err := o.apiForAccount(ctx, desired.Account)
+	api, _, err := o.apiForAccount(ctx, desired.Account, desired.Region)
 	if err != nil {
 		return kernel.CreateResult[DBParameterGroupOutputs]{}, drivers.ClassifyCredentialError(err)
 	}
@@ -132,7 +135,7 @@ func (o *genericOperations) Converge(ctx restate.ObjectContext, desired DBParame
 			observed.GroupName, observed.ManagedKey, desired.ManagedKey,
 		), 409)
 	}
-	api, _, err := o.apiForAccount(ctx, desired.Account)
+	api, _, err := o.apiForAccount(ctx, desired.Account, desired.Region)
 	if err != nil {
 		return currentOutputs, drivers.ClassifyCredentialError(err)
 	}
@@ -162,7 +165,7 @@ func (o *genericOperations) Delete(ctx restate.ObjectContext, desired DBParamete
 	if groupType == "" {
 		groupType = desired.Type
 	}
-	api, _, err := o.apiForAccount(ctx, desired.Account)
+	api, _, err := o.apiForAccount(ctx, desired.Account, desired.Region)
 	if err != nil {
 		return drivers.ClassifyCredentialError(err)
 	}
@@ -187,7 +190,7 @@ func (o *genericOperations) Delete(ctx restate.ObjectContext, desired DBParamete
 }
 
 func (o *genericOperations) Import(ctx restate.ObjectContext, ref types.ImportRef) (kernel.Observation[ObservedState], error) {
-	api, region, err := o.apiForAccount(ctx, ref.Account)
+	api, region, err := o.apiForAccount(ctx, ref.Account, ref.Region)
 	if err != nil {
 		return kernel.Observation[ObservedState]{}, drivers.ClassifyCredentialError(err)
 	}
@@ -212,11 +215,11 @@ func observeDBParameterGroup(ctx restate.ObjectContext, api DBParameterGroupAPI,
 	}, classifyDBParameterGroupObserve)
 }
 
-func (o *genericOperations) apiForAccount(ctx restate.Context, account string) (DBParameterGroupAPI, string, error) {
+func (o *genericOperations) apiForAccount(ctx restate.Context, account string, region string) (DBParameterGroupAPI, string, error) {
 	if o == nil || o.auth == nil || o.apiFactory == nil {
 		return nil, "", fmt.Errorf("db parameter group driver is not configured")
 	}
-	cfg, err := o.auth.GetCredentials(ctx, account)
+	cfg, err := authservice.ResolveAWSConfig(ctx, o.auth, account, region)
 	if err != nil {
 		return nil, "", fmt.Errorf("resolve RDS account %q: %w", account, err)
 	}

@@ -43,12 +43,14 @@ func newGenericSSMParameterDriverWithFactory(auth authservice.AuthClient, factor
 		},
 		Operations: ops,
 		Prepare: func(ctx restate.ObjectContext, spec SSMParameterSpec) (SSMParameterSpec, error) {
-			_, region, err := ops.apiForAccount(ctx, spec.Account)
+			_, region, err := ops.apiForAccount(ctx, spec.Account, spec.Region)
 			if err != nil {
 				return SSMParameterSpec{}, drivers.ClassifyCredentialError(err)
 			}
 			spec = applyDefaults(spec)
-			spec.Region = region
+			if spec.Region == "" {
+				spec.Region = region
+			}
 			spec.ManagedKey = restate.Key(ctx)
 			return spec, nil
 		},
@@ -56,6 +58,9 @@ func newGenericSSMParameterDriverWithFactory(auth authservice.AuthClient, factor
 		DesiredFromObserved: func(ref types.ImportRef, observed ObservedState) SSMParameterSpec {
 			spec := specFromObserved(observed)
 			spec.Account = ref.Account
+			if ref.Region != "" {
+				spec.Region = ref.Region
+			}
 			return spec
 		},
 		OutputsFromObserved: func(observed ObservedState, seed SSMParameterOutputs) SSMParameterOutputs {
@@ -84,7 +89,7 @@ func (o *kernelOperations) Observe(ctx restate.ObjectContext, desired SSMParamet
 	if name == "" {
 		return kernel.Observation[ObservedState]{}, nil
 	}
-	api, _, err := o.apiForAccount(ctx, desired.Account)
+	api, _, err := o.apiForAccount(ctx, desired.Account, desired.Region)
 	if err != nil {
 		return kernel.Observation[ObservedState]{}, drivers.ClassifyCredentialError(err)
 	}
@@ -92,7 +97,7 @@ func (o *kernelOperations) Observe(ctx restate.ObjectContext, desired SSMParamet
 }
 
 func (o *kernelOperations) Create(ctx restate.ObjectContext, desired SSMParameterSpec) (kernel.CreateResult[SSMParameterOutputs], error) {
-	api, _, err := o.apiForAccount(ctx, desired.Account)
+	api, _, err := o.apiForAccount(ctx, desired.Account, desired.Region)
 	if err != nil {
 		return kernel.CreateResult[SSMParameterOutputs]{}, drivers.ClassifyCredentialError(err)
 	}
@@ -109,7 +114,7 @@ func (o *kernelOperations) Converge(ctx restate.ObjectContext, desired SSMParame
 	if desired.ParameterName != observed.ParameterName {
 		return currentOutputs, drivers.ReplacementRequired(fmt.Errorf("parameterName is immutable; delete and recreate the parameter to change its name"))
 	}
-	api, _, err := o.apiForAccount(ctx, desired.Account)
+	api, _, err := o.apiForAccount(ctx, desired.Account, desired.Region)
 	if err != nil {
 		return currentOutputs, drivers.ClassifyCredentialError(err)
 	}
@@ -146,7 +151,7 @@ func (o *kernelOperations) Delete(ctx restate.ObjectContext, desired SSMParamete
 	if name == "" {
 		return nil
 	}
-	api, _, err := o.apiForAccount(ctx, desired.Account)
+	api, _, err := o.apiForAccount(ctx, desired.Account, desired.Region)
 	if err != nil {
 		return drivers.ClassifyCredentialError(err)
 	}
@@ -161,7 +166,7 @@ func (o *kernelOperations) Delete(ctx restate.ObjectContext, desired SSMParamete
 }
 
 func (o *kernelOperations) Import(ctx restate.ObjectContext, ref types.ImportRef) (kernel.Observation[ObservedState], error) {
-	api, _, err := o.apiForAccount(ctx, ref.Account)
+	api, _, err := o.apiForAccount(ctx, ref.Account, ref.Region)
 	if err != nil {
 		return kernel.Observation[ObservedState]{}, drivers.ClassifyCredentialError(err)
 	}
@@ -178,11 +183,11 @@ func (o *kernelOperations) observeParameter(ctx restate.ObjectContext, api SSMPa
 	}, classifyObserve)
 }
 
-func (o *kernelOperations) apiForAccount(ctx restate.ObjectContext, account string) (SSMParameterAPI, string, error) {
+func (o *kernelOperations) apiForAccount(ctx restate.ObjectContext, account string, region string) (SSMParameterAPI, string, error) {
 	if o == nil || o.auth == nil || o.apiFactory == nil {
 		return nil, "", fmt.Errorf("SSMParameter driver is not configured with an auth registry")
 	}
-	cfg, err := o.auth.GetCredentials(ctx, account)
+	cfg, err := authservice.ResolveAWSConfig(ctx, o.auth, account, region)
 	if err != nil {
 		return nil, "", fmt.Errorf("resolve SSMParameter account %q: %w", account, err)
 	}

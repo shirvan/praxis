@@ -28,6 +28,8 @@ func ecsClusterDescriptor() GenericDescriptor[ecscluster.ECSClusterSpec, ecsclus
 		Kind:  ecscluster.ServiceName,
 		Scope: KeyScopeRegion,
 
+		RegionFromSpec: func(spec ecscluster.ECSClusterSpec) string { return spec.Region },
+
 		DecodeSpec: func(spec json.RawMessage, metadataName string) (ecscluster.ECSClusterSpec, error) {
 			var parsed ecscluster.ECSClusterSpec
 			if err := json.Unmarshal(spec, &parsed); err != nil {

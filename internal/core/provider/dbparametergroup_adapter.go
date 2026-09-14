@@ -21,6 +21,8 @@ func dbParameterGroupDescriptor() GenericDescriptor[dbparametergroup.DBParameter
 	return GenericDescriptor[dbparametergroup.DBParameterGroupSpec, dbparametergroup.DBParameterGroupOutputs, dbparametergroup.ObservedState]{
 		Kind:  dbparametergroup.ServiceName,
 		Scope: KeyScopeRegion,
+
+		RegionFromSpec: func(spec dbparametergroup.DBParameterGroupSpec) string { return spec.Region },
 		DecodeSpec: func(raw json.RawMessage, metadataName string) (dbparametergroup.DBParameterGroupSpec, error) {
 			var spec struct {
 				Region      string            `json:"region"`

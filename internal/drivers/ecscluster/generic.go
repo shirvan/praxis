@@ -37,12 +37,14 @@ func newGenericECSClusterDriverWithFactory(auth authservice.AuthClient, factory 
 		},
 		Operations: ops,
 		Prepare: func(ctx restate.ObjectContext, spec ECSClusterSpec) (ECSClusterSpec, error) {
-			_, region, err := ops.apiForAccount(ctx, spec.Account)
+			_, region, err := ops.apiForAccount(ctx, spec.Account, spec.Region)
 			if err != nil {
 				return ECSClusterSpec{}, drivers.ClassifyCredentialError(err)
 			}
 			spec = applyDefaults(spec)
-			spec.Region = region
+			if spec.Region == "" {
+				spec.Region = region
+			}
 			spec.ManagedKey = restate.Key(ctx)
 			spec.Tags = drivers.FilterPraxisTags(spec.Tags)
 			return spec, nil
@@ -51,6 +53,9 @@ func newGenericECSClusterDriverWithFactory(auth authservice.AuthClient, factory 
 		DesiredFromObserved: func(ref types.ImportRef, observed ObservedState) ECSClusterSpec {
 			spec := specFromObserved(observed)
 			spec.Account = ref.Account
+			if ref.Region != "" {
+				spec.Region = ref.Region
+			}
 			return spec
 		},
 		OutputsFromObserved: func(observed ObservedState, _ ECSClusterOutputs) ECSClusterOutputs {
@@ -62,7 +67,7 @@ func newGenericECSClusterDriverWithFactory(auth authservice.AuthClient, factory 
 }
 
 func (o *genericOperations) Observe(ctx restate.ObjectContext, desired ECSClusterSpec, outputs ECSClusterOutputs) (kernel.Observation[ObservedState], error) {
-	api, _, err := o.apiForAccount(ctx, desired.Account)
+	api, _, err := o.apiForAccount(ctx, desired.Account, desired.Region)
 	if err != nil {
 		return kernel.Observation[ObservedState]{}, drivers.ClassifyCredentialError(err)
 	}
@@ -94,7 +99,7 @@ func (o *genericOperations) Observe(ctx restate.ObjectContext, desired ECSCluste
 }
 
 func (o *genericOperations) Create(ctx restate.ObjectContext, desired ECSClusterSpec) (kernel.CreateResult[ECSClusterOutputs], error) {
-	api, _, err := o.apiForAccount(ctx, desired.Account)
+	api, _, err := o.apiForAccount(ctx, desired.Account, desired.Region)
 	if err != nil {
 		return kernel.CreateResult[ECSClusterOutputs]{}, drivers.ClassifyCredentialError(err)
 	}
@@ -124,7 +129,7 @@ func (o *genericOperations) Converge(ctx restate.ObjectContext, desired ECSClust
 	if owner := strings.TrimSpace(observed.Tags["praxis:managed-key"]); owner != "" && owner != desired.ManagedKey {
 		return currentOutputs, restate.TerminalError(fmt.Errorf("ECS cluster %s is owned by Praxis object %q, not %q", observed.Name, owner, desired.ManagedKey), 409)
 	}
-	api, _, err := o.apiForAccount(ctx, desired.Account)
+	api, _, err := o.apiForAccount(ctx, desired.Account, desired.Region)
 	if err != nil {
 		return currentOutputs, drivers.ClassifyCredentialError(err)
 	}
@@ -162,7 +167,7 @@ func (o *genericOperations) Delete(ctx restate.ObjectContext, desired ECSCluster
 	if outputs.Name == "" {
 		return nil
 	}
-	api, _, err := o.apiForAccount(ctx, desired.Account)
+	api, _, err := o.apiForAccount(ctx, desired.Account, desired.Region)
 	if err != nil {
 		return drivers.ClassifyCredentialError(err)
 	}
@@ -184,7 +189,7 @@ func (o *genericOperations) Delete(ctx restate.ObjectContext, desired ECSCluster
 }
 
 func (o *genericOperations) Import(ctx restate.ObjectContext, ref types.ImportRef) (kernel.Observation[ObservedState], error) {
-	api, _, err := o.apiForAccount(ctx, ref.Account)
+	api, _, err := o.apiForAccount(ctx, ref.Account, ref.Region)
 	if err != nil {
 		return kernel.Observation[ObservedState]{}, drivers.ClassifyCredentialError(err)
 	}
@@ -204,11 +209,11 @@ func observeCluster(ctx restate.ObjectContext, api ECSClusterAPI, name string) (
 	}, classifyECSObserve)
 }
 
-func (o *genericOperations) apiForAccount(ctx restate.Context, account string) (ECSClusterAPI, string, error) {
+func (o *genericOperations) apiForAccount(ctx restate.Context, account string, region string) (ECSClusterAPI, string, error) {
 	if o == nil || o.auth == nil || o.apiFactory == nil {
 		return nil, "", fmt.Errorf("ECSCluster driver is not configured with an auth client")
 	}
-	cfg, err := o.auth.GetCredentials(ctx, account)
+	cfg, err := authservice.ResolveAWSConfig(ctx, o.auth, account, region)
 	if err != nil {
 		return nil, "", fmt.Errorf("resolve ECSCluster account %q: %w", account, err)
 	}

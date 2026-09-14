@@ -27,6 +27,8 @@ func listenerRuleDescriptor() GenericDescriptor[listenerrule.ListenerRuleSpec, l
 		Kind:  listenerrule.ServiceName,
 		Scope: KeyScopeRegion,
 
+		RegionFromSpec: func(spec listenerrule.ListenerRuleSpec) string { return spec.Region },
+
 		DecodeSpec: func(rawSpec json.RawMessage, metadataName string) (listenerrule.ListenerRuleSpec, error) {
 			var spec listenerrule.ListenerRuleSpec
 			if err := json.Unmarshal(rawSpec, &spec); err != nil {

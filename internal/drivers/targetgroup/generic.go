@@ -32,12 +32,14 @@ func newGenericTargetGroupDriverWithFactory(auth authservice.AuthClient, factory
 	return kernel.MustNew(kernel.Descriptor[TargetGroupSpec, TargetGroupOutputs, ObservedState]{
 		ServiceName: ServiceName, Capabilities: kernel.Capabilities{Declared: true, Import: true, ObservedMode: true, Delete: true}, Operations: ops,
 		Prepare: func(ctx restate.ObjectContext, spec TargetGroupSpec) (TargetGroupSpec, error) {
-			_, region, err := ops.apiForAccount(ctx, spec.Account)
+			_, region, err := ops.apiForAccount(ctx, spec.Account, spec.Region)
 			if err != nil {
 				return TargetGroupSpec{}, drivers.ClassifyCredentialError(err)
 			}
 			spec = applyDefaults(spec)
-			spec.Region = region
+			if spec.Region == "" {
+				spec.Region = region
+			}
 			spec.ManagedKey = restate.Key(ctx)
 			spec.Tags = drivers.FilterPraxisTags(spec.Tags)
 			return spec, nil
@@ -46,6 +48,9 @@ func newGenericTargetGroupDriverWithFactory(auth authservice.AuthClient, factory
 		DesiredFromObserved: func(ref types.ImportRef, obs ObservedState) TargetGroupSpec {
 			spec := specFromObserved(obs)
 			spec.Account = ref.Account
+			if ref.Region != "" {
+				spec.Region = ref.Region
+			}
 			return spec
 		},
 		OutputsFromObserved: func(obs ObservedState, _ TargetGroupOutputs) TargetGroupOutputs { return outputsFromObserved(obs) }, FieldDiffs: ComputeFieldDiffs,
@@ -53,7 +58,7 @@ func newGenericTargetGroupDriverWithFactory(auth authservice.AuthClient, factory
 	})
 }
 func (o *genericOperations) Observe(ctx restate.ObjectContext, d TargetGroupSpec, out TargetGroupOutputs) (kernel.Observation[ObservedState], error) {
-	api, _, err := o.apiForAccount(ctx, d.Account)
+	api, _, err := o.apiForAccount(ctx, d.Account, d.Region)
 	if err != nil {
 		return kernel.Observation[ObservedState]{}, drivers.ClassifyCredentialError(err)
 	}
@@ -80,7 +85,7 @@ func (o *genericOperations) Observe(ctx restate.ObjectContext, d TargetGroupSpec
 	return obs, nil
 }
 func (o *genericOperations) Create(ctx restate.ObjectContext, d TargetGroupSpec) (kernel.CreateResult[TargetGroupOutputs], error) {
-	api, _, err := o.apiForAccount(ctx, d.Account)
+	api, _, err := o.apiForAccount(ctx, d.Account, d.Region)
 	if err != nil {
 		return kernel.CreateResult[TargetGroupOutputs]{}, drivers.ClassifyCredentialError(err)
 	}
@@ -107,7 +112,7 @@ func (o *genericOperations) Converge(ctx restate.ObjectContext, d TargetGroupSpe
 	if owner := obs.Tags["praxis:managed-key"]; owner != "" && owner != d.ManagedKey {
 		return currentOutputs, restate.TerminalError(fmt.Errorf("target group %s is owned by Praxis object %q", obs.TargetGroupArn, owner), 409)
 	}
-	api, _, err := o.apiForAccount(ctx, d.Account)
+	api, _, err := o.apiForAccount(ctx, d.Account, d.Region)
 	if err != nil {
 		return currentOutputs, drivers.ClassifyCredentialError(err)
 	}
@@ -143,7 +148,7 @@ func (o *genericOperations) Delete(ctx restate.ObjectContext, d TargetGroupSpec,
 	if out.TargetGroupArn == "" {
 		return nil
 	}
-	api, _, err := o.apiForAccount(ctx, d.Account)
+	api, _, err := o.apiForAccount(ctx, d.Account, d.Region)
 	if err != nil {
 		return drivers.ClassifyCredentialError(err)
 	}
@@ -169,7 +174,7 @@ func (o *genericOperations) Delete(ctx restate.ObjectContext, d TargetGroupSpec,
 	return err
 }
 func (o *genericOperations) Import(ctx restate.ObjectContext, ref types.ImportRef) (kernel.Observation[ObservedState], error) {
-	api, _, err := o.apiForAccount(ctx, ref.Account)
+	api, _, err := o.apiForAccount(ctx, ref.Account, ref.Region)
 	if err != nil {
 		return kernel.Observation[ObservedState]{}, drivers.ClassifyCredentialError(err)
 	}
@@ -187,11 +192,11 @@ func observeTG(ctx restate.ObjectContext, api TargetGroupAPI, id string) (kernel
 		return kernel.Observation[ObservedState]{Exists: true, Value: obs}, nil
 	}, classifyTGObserve)
 }
-func (o *genericOperations) apiForAccount(ctx restate.Context, account string) (TargetGroupAPI, string, error) {
+func (o *genericOperations) apiForAccount(ctx restate.Context, account string, region string) (TargetGroupAPI, string, error) {
 	if o == nil || o.auth == nil || o.apiFactory == nil {
 		return nil, "", fmt.Errorf("TargetGroup driver is not configured with an auth client")
 	}
-	cfg, err := o.auth.GetCredentials(ctx, account)
+	cfg, err := authservice.ResolveAWSConfig(ctx, o.auth, account, region)
 	if err != nil {
 		return nil, "", fmt.Errorf("resolve target group account %q: %w", account, err)
 	}

@@ -15,6 +15,7 @@ package sg
 // Authorize/Revoke APIs.
 type SecurityGroupSpec struct {
 	Account      string            `json:"account,omitempty"`      // AWS account alias resolved by AuthClient to obtain credentials.
+	Region       string            `json:"region"`                 // AWS region containing the VPC and security group.
 	GroupName    string            `json:"groupName"`              // Unique name within the VPC (maps to EC2 GroupName).
 	Description  string            `json:"description"`            // Human-readable description (immutable after creation in AWS).
 	VpcId        string            `json:"vpcId"`                  // VPC in which the security group is created.

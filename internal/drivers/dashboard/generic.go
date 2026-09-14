@@ -36,18 +36,23 @@ func NewGenericDashboardDriverWithFactory(auth authservice.AuthClient, factory f
 		},
 		Operations: ops,
 		Prepare: func(ctx restate.ObjectContext, spec DashboardSpec) (DashboardSpec, error) {
-			_, region, err := ops.apiForAccount(ctx, spec.Account)
+			_, region, err := ops.apiForAccount(ctx, spec.Account, spec.Region)
 			if err != nil {
 				return DashboardSpec{}, drivers.ClassifyCredentialError(err)
 			}
 			spec = applyDefaults(spec)
-			spec.Region = region
+			if spec.Region == "" {
+				spec.Region = region
+			}
 			return spec, nil
 		},
 		Validate: validateSpec,
 		DesiredFromObserved: func(ref types.ImportRef, observed ObservedState) DashboardSpec {
 			spec := specFromObserved(observed)
 			spec.Account = ref.Account
+			if ref.Region != "" {
+				spec.Region = ref.Region
+			}
 			return spec
 		},
 		OutputsFromObserved: func(observed ObservedState, _ DashboardOutputs) DashboardOutputs {
@@ -66,7 +71,7 @@ func (o *genericOperations) Observe(ctx restate.ObjectContext, desired Dashboard
 	if name == "" {
 		return kernel.Observation[ObservedState]{}, nil
 	}
-	api, _, err := o.apiForAccount(ctx, desired.Account)
+	api, _, err := o.apiForAccount(ctx, desired.Account, desired.Region)
 	if err != nil {
 		return kernel.Observation[ObservedState]{}, drivers.ClassifyCredentialError(err)
 	}
@@ -77,7 +82,7 @@ func (o *genericOperations) Observe(ctx restate.ObjectContext, desired Dashboard
 }
 
 func (o *genericOperations) Create(ctx restate.ObjectContext, desired DashboardSpec) (kernel.CreateResult[DashboardOutputs], error) {
-	api, _, err := o.apiForAccount(ctx, desired.Account)
+	api, _, err := o.apiForAccount(ctx, desired.Account, desired.Region)
 	if err != nil {
 		return kernel.CreateResult[DashboardOutputs]{}, drivers.ClassifyCredentialError(err)
 	}
@@ -110,7 +115,7 @@ func (o *genericOperations) Delete(ctx restate.ObjectContext, desired DashboardS
 	if outputs.DashboardName == "" {
 		return nil
 	}
-	api, _, err := o.apiForAccount(ctx, desired.Account)
+	api, _, err := o.apiForAccount(ctx, desired.Account, desired.Region)
 	if err != nil {
 		return drivers.ClassifyCredentialError(err)
 	}
@@ -125,7 +130,7 @@ func (o *genericOperations) Delete(ctx restate.ObjectContext, desired DashboardS
 }
 
 func (o *genericOperations) Import(ctx restate.ObjectContext, ref types.ImportRef) (kernel.Observation[ObservedState], error) {
-	api, _, err := o.apiForAccount(ctx, ref.Account)
+	api, _, err := o.apiForAccount(ctx, ref.Account, ref.Region)
 	if err != nil {
 		return kernel.Observation[ObservedState]{}, drivers.ClassifyCredentialError(err)
 	}
@@ -135,11 +140,11 @@ func (o *genericOperations) Import(ctx restate.ObjectContext, ref types.ImportRe
 	}, classifyDashboardMutation)
 }
 
-func (o *genericOperations) apiForAccount(ctx restate.ObjectContext, account string) (DashboardAPI, string, error) {
+func (o *genericOperations) apiForAccount(ctx restate.ObjectContext, account string, region string) (DashboardAPI, string, error) {
 	if o == nil || o.auth == nil || o.apiFactory == nil {
 		return nil, "", fmt.Errorf("generic Dashboard driver is not configured with an auth registry")
 	}
-	cfg, err := o.auth.GetCredentials(ctx, account)
+	cfg, err := authservice.ResolveAWSConfig(ctx, o.auth, account, region)
 	if err != nil {
 		return nil, "", fmt.Errorf("resolve Dashboard account %q: %w", account, err)
 	}

@@ -29,23 +29,26 @@ func newGenericListenerDriverWithFactory(auth authservice.AuthClient, f func(aws
 	}
 	o := &genericOperations{auth: auth, apiFactory: f}
 	return kernel.MustNew(kernel.Descriptor[ListenerSpec, ListenerOutputs, ObservedState]{ServiceName: ServiceName, Capabilities: kernel.Capabilities{Declared: true, Import: true, ObservedMode: true, Delete: true}, Operations: o, Prepare: func(ctx restate.ObjectContext, s ListenerSpec) (ListenerSpec, error) {
-		_, r, e := o.apiForAccount(ctx, s.Account)
+		_, r, e := o.apiForAccount(ctx, s.Account, s.Region)
 		if e != nil {
 			return ListenerSpec{}, drivers.ClassifyCredentialError(e)
 		}
-		s.Region = r
+		if s.Region == "" {
+			s.Region = r
+		}
 		s.ManagedKey = restate.Key(ctx)
 		s.Tags = drivers.FilterPraxisTags(s.Tags)
 		return s, nil
 	}, Validate: validateSpec, DesiredFromObserved: func(ref types.ImportRef, obs ObservedState) ListenerSpec {
 		s := specFromObserved(obs)
 		s.Account = ref.Account
+		s.Region = ref.Region
 		return s
 	}, OutputsFromObserved: func(o ObservedState, _ ListenerOutputs) ListenerOutputs { return outputsFromObserved(o) }, FieldDiffs: ComputeFieldDiffs,
 		HasDrift: HasDrift})
 }
 func (o *genericOperations) Observe(ctx restate.ObjectContext, d ListenerSpec, out ListenerOutputs) (kernel.Observation[ObservedState], error) {
-	api, _, e := o.apiForAccount(ctx, d.Account)
+	api, _, e := o.apiForAccount(ctx, d.Account, d.Region)
 	if e != nil {
 		return kernel.Observation[ObservedState]{}, drivers.ClassifyCredentialError(e)
 	}
@@ -66,7 +69,7 @@ func (o *genericOperations) Observe(ctx restate.ObjectContext, d ListenerSpec, o
 	return obs, nil
 }
 func (o *genericOperations) Create(ctx restate.ObjectContext, d ListenerSpec) (kernel.CreateResult[ListenerOutputs], error) {
-	api, _, e := o.apiForAccount(ctx, d.Account)
+	api, _, e := o.apiForAccount(ctx, d.Account, d.Region)
 	if e != nil {
 		return kernel.CreateResult[ListenerOutputs]{}, drivers.ClassifyCredentialError(e)
 	}
@@ -93,7 +96,7 @@ func (o *genericOperations) Converge(ctx restate.ObjectContext, d ListenerSpec, 
 	if owner := obs.Tags["praxis:managed-key"]; owner != "" && owner != d.ManagedKey {
 		return currentOutputs, restate.TerminalError(fmt.Errorf("listener is owned by Praxis object %q", owner), 409)
 	}
-	api, _, e := o.apiForAccount(ctx, d.Account)
+	api, _, e := o.apiForAccount(ctx, d.Account, d.Region)
 	if e != nil {
 		return currentOutputs, drivers.ClassifyCredentialError(e)
 	}
@@ -116,7 +119,7 @@ func (o *genericOperations) Delete(ctx restate.ObjectContext, d ListenerSpec, ou
 	if out.ListenerArn == "" {
 		return nil
 	}
-	api, _, e := o.apiForAccount(ctx, d.Account)
+	api, _, e := o.apiForAccount(ctx, d.Account, d.Region)
 	if e != nil {
 		return drivers.ClassifyCredentialError(e)
 	}
@@ -137,7 +140,7 @@ func (o *genericOperations) Delete(ctx restate.ObjectContext, d ListenerSpec, ou
 	return e
 }
 func (o *genericOperations) Import(ctx restate.ObjectContext, r types.ImportRef) (kernel.Observation[ObservedState], error) {
-	api, _, e := o.apiForAccount(ctx, r.Account)
+	api, _, e := o.apiForAccount(ctx, r.Account, r.Region)
 	if e != nil {
 		return kernel.Observation[ObservedState]{}, drivers.ClassifyCredentialError(e)
 	}
@@ -167,11 +170,11 @@ func findListener(ctx restate.ObjectContext, api ListenerAPI, lb string, p int) 
 		return kernel.Observation[ObservedState]{Exists: true, Value: o}, nil
 	}, classifyListenerObserve)
 }
-func (o *genericOperations) apiForAccount(ctx restate.Context, a string) (ListenerAPI, string, error) {
+func (o *genericOperations) apiForAccount(ctx restate.Context, a string, region string) (ListenerAPI, string, error) {
 	if o == nil || o.auth == nil || o.apiFactory == nil {
 		return nil, "", fmt.Errorf("listener driver is not configured with an auth client")
 	}
-	c, e := o.auth.GetCredentials(ctx, a)
+	c, e := authservice.ResolveAWSConfig(ctx, o.auth, a, region)
 	if e != nil {
 		return nil, "", fmt.Errorf("resolve listener account %q: %w", a, e)
 	}

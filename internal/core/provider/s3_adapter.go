@@ -31,6 +31,8 @@ func s3Descriptor() GenericDescriptor[s3.S3BucketSpec, s3.S3BucketOutputs, s3.Ob
 		Kind:  s3.ServiceName,
 		Scope: KeyScopeGlobal,
 
+		RegionFromSpec: func(spec s3.S3BucketSpec) string { return spec.Region },
+
 		DecodeSpec: func(rawSpec json.RawMessage, metadataName string) (s3.S3BucketSpec, error) {
 			var spec struct {
 				Region     string            `json:"region"`

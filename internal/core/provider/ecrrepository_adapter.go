@@ -30,6 +30,8 @@ func ecrRepositoryDescriptor() GenericDescriptor[ecrrepo.ECRRepositorySpec, ecrr
 		Kind:  ecrrepo.ServiceName,
 		Scope: KeyScopeRegion,
 
+		RegionFromSpec: func(spec ecrrepo.ECRRepositorySpec) string { return spec.Region },
+
 		DecodeSpec: func(spec json.RawMessage, metadataName string) (ecrrepo.ECRRepositorySpec, error) {
 			var parsed ecrrepo.ECRRepositorySpec
 			if err := json.Unmarshal(spec, &parsed); err != nil {

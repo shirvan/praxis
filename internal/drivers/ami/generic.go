@@ -31,12 +31,14 @@ func newGenericAMIDriverWithFactory(auth authservice.AuthClient, factory func(aw
 	ops := &genericOperations{auth: auth, apiFactory: factory}
 	return kernel.MustNew(kernel.Descriptor[AMISpec, AMIOutputs, ObservedState]{ServiceName: ServiceName, Capabilities: kernel.Capabilities{Declared: true, Import: true, ObservedMode: true, Delete: true, Readiness: true, ConvergeWhilePending: true}, Operations: ops,
 		Prepare: func(ctx restate.ObjectContext, spec AMISpec) (AMISpec, error) {
-			_, region, err := ops.apiForAccount(ctx, spec.Account)
+			_, region, err := ops.apiForAccount(ctx, spec.Account, spec.Region)
 			if err != nil {
 				return AMISpec{}, drivers.ClassifyCredentialError(err)
 			}
 			if spec.Region == "" {
-				spec.Region = region
+				if spec.Region == "" {
+					spec.Region = region
+				}
 			}
 			if spec.Name == "" {
 				spec.Name = strings.TrimSpace(spec.Tags["Name"])
@@ -63,6 +65,9 @@ func newGenericAMIDriverWithFactory(auth authservice.AuthClient, factory func(aw
 		DesiredFromObserved: func(ref types.ImportRef, observed ObservedState) AMISpec {
 			spec := specFromObserved(observed)
 			spec.Account = ref.Account
+			if ref.Region != "" {
+				spec.Region = ref.Region
+			}
 			return spec
 		},
 		OutputsFromObserved: func(observed ObservedState, _ AMIOutputs) AMIOutputs { return outputsFromObserved(observed) }, FieldDiffs: ComputeFieldDiffs,
@@ -83,7 +88,7 @@ func newGenericAMIDriverWithFactory(auth authservice.AuthClient, factory func(aw
 	})
 }
 func (o *genericOperations) Observe(ctx restate.ObjectContext, desired AMISpec, outputs AMIOutputs) (kernel.Observation[ObservedState], error) {
-	api, _, err := o.apiForAccount(ctx, desired.Account)
+	api, _, err := o.apiForAccount(ctx, desired.Account, desired.Region)
 	if err != nil {
 		return kernel.Observation[ObservedState]{}, drivers.ClassifyCredentialError(err)
 	}
@@ -100,7 +105,7 @@ func (o *genericOperations) Observe(ctx restate.ObjectContext, desired AMISpec, 
 	return observeAMI(ctx, api, id)
 }
 func (o *genericOperations) Create(ctx restate.ObjectContext, desired AMISpec) (kernel.CreateResult[AMIOutputs], error) {
-	api, _, err := o.apiForAccount(ctx, desired.Account)
+	api, _, err := o.apiForAccount(ctx, desired.Account, desired.Region)
 	if err != nil {
 		return kernel.CreateResult[AMIOutputs]{}, drivers.ClassifyCredentialError(err)
 	}
@@ -129,7 +134,7 @@ func (o *genericOperations) Converge(ctx restate.ObjectContext, desired AMISpec,
 	if owner := observed.Tags["praxis:managed-key"]; owner != "" && owner != desired.ManagedKey {
 		return currentOutputs, restate.TerminalError(fmt.Errorf("AMI is owned by Praxis object %q", owner), 409)
 	}
-	api, _, err := o.apiForAccount(ctx, desired.Account)
+	api, _, err := o.apiForAccount(ctx, desired.Account, desired.Region)
 	if err != nil {
 		return currentOutputs, drivers.ClassifyCredentialError(err)
 	}
@@ -170,7 +175,7 @@ func (o *genericOperations) Delete(ctx restate.ObjectContext, desired AMISpec, o
 	if outputs.ImageId == "" {
 		return nil
 	}
-	api, _, err := o.apiForAccount(ctx, desired.Account)
+	api, _, err := o.apiForAccount(ctx, desired.Account, desired.Region)
 	if err != nil {
 		return drivers.ClassifyCredentialError(err)
 	}
@@ -191,7 +196,7 @@ func (o *genericOperations) Delete(ctx restate.ObjectContext, desired AMISpec, o
 	return err
 }
 func (o *genericOperations) Import(ctx restate.ObjectContext, ref types.ImportRef) (kernel.Observation[ObservedState], error) {
-	api, _, err := o.apiForAccount(ctx, ref.Account)
+	api, _, err := o.apiForAccount(ctx, ref.Account, ref.Region)
 	if err != nil {
 		return kernel.Observation[ObservedState]{}, drivers.ClassifyCredentialError(err)
 	}
@@ -224,11 +229,11 @@ func observeAMI(ctx restate.ObjectContext, api AMIAPI, id string) (kernel.Observ
 		return kernel.Observation[ObservedState]{Exists: true, Value: observed}, nil
 	}, classifyAMIObserve)
 }
-func (o *genericOperations) apiForAccount(ctx restate.Context, account string) (AMIAPI, string, error) {
+func (o *genericOperations) apiForAccount(ctx restate.Context, account string, region string) (AMIAPI, string, error) {
 	if o == nil || o.auth == nil || o.apiFactory == nil {
 		return nil, "", fmt.Errorf("AMI driver is not configured")
 	}
-	cfg, err := o.auth.GetCredentials(ctx, account)
+	cfg, err := authservice.ResolveAWSConfig(ctx, o.auth, account, region)
 	if err != nil {
 		return nil, "", fmt.Errorf("resolve AMI account %q: %w", account, err)
 	}

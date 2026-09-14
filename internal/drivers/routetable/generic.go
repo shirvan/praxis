@@ -43,12 +43,14 @@ func newGenericRouteTableDriverWithFactory(auth authservice.AuthClient, factory 
 		},
 		Operations: ops,
 		Prepare: func(ctx restate.ObjectContext, spec RouteTableSpec) (RouteTableSpec, error) {
-			_, region, err := ops.apiForAccount(ctx, spec.Account)
+			_, region, err := ops.apiForAccount(ctx, spec.Account, spec.Region)
 			if err != nil {
 				return RouteTableSpec{}, drivers.ClassifyCredentialError(err)
 			}
 			spec.ManagedKey = restate.Key(ctx)
-			spec.Region = region
+			if spec.Region == "" {
+				spec.Region = region
+			}
 			normalized, err := normalizeSpec(spec)
 			if err != nil {
 				return RouteTableSpec{}, restate.TerminalError(err, 400)
@@ -70,6 +72,9 @@ func newGenericRouteTableDriverWithFactory(auth authservice.AuthClient, factory 
 		DesiredFromObserved: func(ref types.ImportRef, observed ObservedState) RouteTableSpec {
 			spec := specFromObserved(observed)
 			spec.Account = ref.Account
+			if ref.Region != "" {
+				spec.Region = ref.Region
+			}
 			return spec
 		},
 		OutputsFromObserved: func(observed ObservedState, _ RouteTableOutputs) RouteTableOutputs {
@@ -81,7 +86,7 @@ func newGenericRouteTableDriverWithFactory(auth authservice.AuthClient, factory 
 }
 
 func (o *genericOperations) Observe(ctx restate.ObjectContext, desired RouteTableSpec, outputs RouteTableOutputs) (kernel.Observation[ObservedState], error) {
-	api, _, err := o.apiForAccount(ctx, desired.Account)
+	api, _, err := o.apiForAccount(ctx, desired.Account, desired.Region)
 	if err != nil {
 		return kernel.Observation[ObservedState]{}, drivers.ClassifyCredentialError(err)
 	}
@@ -118,7 +123,7 @@ func (o *genericOperations) Observe(ctx restate.ObjectContext, desired RouteTabl
 }
 
 func (o *genericOperations) Create(ctx restate.ObjectContext, desired RouteTableSpec) (kernel.CreateResult[RouteTableOutputs], error) {
-	api, _, err := o.apiForAccount(ctx, desired.Account)
+	api, _, err := o.apiForAccount(ctx, desired.Account, desired.Region)
 	if err != nil {
 		return kernel.CreateResult[RouteTableOutputs]{}, drivers.ClassifyCredentialError(err)
 	}
@@ -150,7 +155,7 @@ func (o *genericOperations) Converge(ctx restate.ObjectContext, desired RouteTab
 			"route table %s is owned by Praxis object %q, not %q", observed.RouteTableId, currentOwner, desired.ManagedKey,
 		), 409)
 	}
-	api, _, err := o.apiForAccount(ctx, desired.Account)
+	api, _, err := o.apiForAccount(ctx, desired.Account, desired.Region)
 	if err != nil {
 		return currentOutputs, drivers.ClassifyCredentialError(err)
 	}
@@ -162,7 +167,7 @@ func (o *genericOperations) Delete(ctx restate.ObjectContext, desired RouteTable
 	if id == "" {
 		return nil
 	}
-	api, _, err := o.apiForAccount(ctx, desired.Account)
+	api, _, err := o.apiForAccount(ctx, desired.Account, desired.Region)
 	if err != nil {
 		return drivers.ClassifyCredentialError(err)
 	}
@@ -217,7 +222,7 @@ func (o *genericOperations) Delete(ctx restate.ObjectContext, desired RouteTable
 }
 
 func (o *genericOperations) Import(ctx restate.ObjectContext, ref types.ImportRef) (kernel.Observation[ObservedState], error) {
-	api, _, err := o.apiForAccount(ctx, ref.Account)
+	api, _, err := o.apiForAccount(ctx, ref.Account, ref.Region)
 	if err != nil {
 		return kernel.Observation[ObservedState]{}, drivers.ClassifyCredentialError(err)
 	}
@@ -346,11 +351,11 @@ func convergeRouteTable(ctx restate.ObjectContext, api RouteTableAPI, id string,
 	return nil
 }
 
-func (o *genericOperations) apiForAccount(ctx restate.Context, account string) (RouteTableAPI, string, error) {
+func (o *genericOperations) apiForAccount(ctx restate.Context, account, region string) (RouteTableAPI, string, error) {
 	if o == nil || o.auth == nil || o.apiFactory == nil {
 		return nil, "", fmt.Errorf("RouteTable driver is not configured with an auth registry")
 	}
-	cfg, err := o.auth.GetCredentials(ctx, account)
+	cfg, err := authservice.ResolveAWSConfig(ctx, o.auth, account, region)
 	if err != nil {
 		return nil, "", fmt.Errorf("resolve RouteTable account %q: %w", account, err)
 	}

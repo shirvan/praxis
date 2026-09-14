@@ -28,6 +28,8 @@ func routeTableDescriptor() GenericDescriptor[routetable.RouteTableSpec, routeta
 		Kind:  routetable.ServiceName,
 		Scope: KeyScopeCustom,
 
+		RegionFromSpec: func(spec routetable.RouteTableSpec) string { return spec.Region },
+
 		DecodeSpec: func(spec json.RawMessage, metadataName string) (routetable.RouteTableSpec, error) {
 			var parsed routetable.RouteTableSpec
 			if err := json.Unmarshal(spec, &parsed); err != nil {

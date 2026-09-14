@@ -41,11 +41,13 @@ func newGenericSNSSubscriptionDriverWithFactory(auth authservice.AuthClient, fac
 		},
 		Operations: ops,
 		Prepare: func(ctx restate.ObjectContext, spec SNSSubscriptionSpec) (SNSSubscriptionSpec, error) {
-			_, region, err := ops.apiForAccount(ctx, spec.Account)
+			_, region, err := ops.apiForAccount(ctx, spec.Account, spec.Region)
 			if err != nil {
 				return SNSSubscriptionSpec{}, drivers.ClassifyCredentialError(err)
 			}
-			spec.Region = region
+			if spec.Region == "" {
+				spec.Region = region
+			}
 			return spec, nil
 		},
 		Validate: validateProtocolConstraints,
@@ -65,7 +67,7 @@ func newGenericSNSSubscriptionDriverWithFactory(auth authservice.AuthClient, fac
 }
 
 func (o *genericOperations) Observe(ctx restate.ObjectContext, desired SNSSubscriptionSpec, outputs SNSSubscriptionOutputs) (kernel.Observation[ObservedState], error) {
-	api, _, err := o.apiForAccount(ctx, desired.Account)
+	api, _, err := o.apiForAccount(ctx, desired.Account, desired.Region)
 	if err != nil {
 		return kernel.Observation[ObservedState]{}, drivers.ClassifyCredentialError(err)
 	}
@@ -90,7 +92,7 @@ func (o *genericOperations) Observe(ctx restate.ObjectContext, desired SNSSubscr
 }
 
 func (o *genericOperations) Create(ctx restate.ObjectContext, desired SNSSubscriptionSpec) (kernel.CreateResult[SNSSubscriptionOutputs], error) {
-	api, _, err := o.apiForAccount(ctx, desired.Account)
+	api, _, err := o.apiForAccount(ctx, desired.Account, desired.Region)
 	if err != nil {
 		return kernel.CreateResult[SNSSubscriptionOutputs]{}, drivers.ClassifyCredentialError(err)
 	}
@@ -110,7 +112,7 @@ func (o *genericOperations) Converge(ctx restate.ObjectContext, desired SNSSubsc
 	if observed.PendingConfirmation {
 		return currentOutputs, nil
 	}
-	api, _, err := o.apiForAccount(ctx, desired.Account)
+	api, _, err := o.apiForAccount(ctx, desired.Account, desired.Region)
 	if err != nil {
 		return currentOutputs, drivers.ClassifyCredentialError(err)
 	}
@@ -141,7 +143,7 @@ func (o *genericOperations) Delete(ctx restate.ObjectContext, desired SNSSubscri
 			desired.Endpoint,
 		), 409)
 	}
-	api, _, err := o.apiForAccount(ctx, desired.Account)
+	api, _, err := o.apiForAccount(ctx, desired.Account, desired.Region)
 	if err != nil {
 		return drivers.ClassifyCredentialError(err)
 	}
@@ -161,7 +163,7 @@ func (o *genericOperations) Import(ctx restate.ObjectContext, ref types.ImportRe
 			fmt.Errorf("SNSSubscription import requires a subscription ARN as resourceID, got: %s", ref.ResourceID), 400,
 		)
 	}
-	api, _, err := o.apiForAccount(ctx, ref.Account)
+	api, _, err := o.apiForAccount(ctx, ref.Account, ref.Region)
 	if err != nil {
 		return kernel.Observation[ObservedState]{}, drivers.ClassifyCredentialError(err)
 	}
@@ -238,11 +240,11 @@ func convergeAttributes(ctx restate.ObjectContext, api SubscriptionAPI, subscrip
 	return nil
 }
 
-func (o *genericOperations) apiForAccount(ctx restate.Context, account string) (SubscriptionAPI, string, error) {
+func (o *genericOperations) apiForAccount(ctx restate.Context, account string, region string) (SubscriptionAPI, string, error) {
 	if o == nil || o.auth == nil || o.apiFactory == nil {
 		return nil, "", fmt.Errorf("SNSSubscription driver is not configured with an auth client")
 	}
-	cfg, err := o.auth.GetCredentials(ctx, account)
+	cfg, err := authservice.ResolveAWSConfig(ctx, o.auth, account, region)
 	if err != nil {
 		return nil, "", fmt.Errorf("resolve SNS account %q: %w", account, err)
 	}
@@ -362,9 +364,11 @@ func validateProtocolConstraints(spec SNSSubscriptionSpec) error {
 }
 
 func specFromObserved(observed ObservedState, ref types.ImportRef) SNSSubscriptionSpec {
-	region := ""
-	if parts := strings.SplitN(observed.SubscriptionArn, ":", 8); len(parts) >= 5 {
-		region = parts[3]
+	region := ref.Region
+	if region == "" {
+		if parts := strings.SplitN(observed.SubscriptionArn, ":", 8); len(parts) >= 5 {
+			region = parts[3]
+		}
 	}
 	return SNSSubscriptionSpec{
 		Account: ref.Account, Region: region, TopicArn: observed.TopicArn,

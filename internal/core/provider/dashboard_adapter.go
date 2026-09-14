@@ -27,6 +27,8 @@ func dashboardDescriptor() GenericDescriptor[dashboard.DashboardSpec, dashboard.
 		Kind:  dashboard.ServiceName,
 		Scope: KeyScopeRegion,
 
+		RegionFromSpec: func(spec dashboard.DashboardSpec) string { return spec.Region },
+
 		DecodeSpec: func(spec json.RawMessage, metadataName string) (dashboard.DashboardSpec, error) {
 			var parsed dashboard.DashboardSpec
 			if err := json.Unmarshal(spec, &parsed); err != nil {

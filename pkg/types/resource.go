@@ -21,4 +21,8 @@ type ImportRef struct {
 	// Account selects which configured AWS identity should be used to look up
 	// and manage the imported resource.
 	Account string `json:"account,omitempty"`
+
+	// Region selects the AWS region for a regional resource import. Global
+	// resources leave it empty and use their account's default endpoint.
+	Region string `json:"region,omitempty"`
 }

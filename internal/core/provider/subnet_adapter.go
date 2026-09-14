@@ -30,6 +30,8 @@ func subnetDescriptor() GenericDescriptor[subnet.SubnetSpec, subnet.SubnetOutput
 		Kind:  subnet.ServiceName,
 		Scope: KeyScopeCustom,
 
+		RegionFromSpec: func(spec subnet.SubnetSpec) string { return spec.Region },
+
 		DecodeSpec: func(rawSpec json.RawMessage, metadataName string) (subnet.SubnetSpec, error) {
 			var spec subnet.SubnetSpec
 			if err := json.Unmarshal(rawSpec, &spec); err != nil {

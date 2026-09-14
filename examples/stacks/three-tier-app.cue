@@ -162,6 +162,7 @@ resources: {
 		kind:       "SecurityGroup"
 		metadata: name: "\(variables.name)-\(variables.environment)-web-sg"
 		spec: {
+			region: "us-east-1"
 			groupName:   "\(variables.name)-\(variables.environment)-web-sg"
 			description: "Web tier - HTTP/HTTPS from internet"
 			vpcId:       "${resources.vpc.outputs.vpcId}"
@@ -179,6 +180,7 @@ resources: {
 		kind:       "SecurityGroup"
 		metadata: name: "\(variables.name)-\(variables.environment)-app-sg"
 		spec: {
+			region: "us-east-1"
 			groupName:   "\(variables.name)-\(variables.environment)-app-sg"
 			description: "App tier - port 8080 from VPC CIDR"
 			vpcId:       "${resources.vpc.outputs.vpcId}"
