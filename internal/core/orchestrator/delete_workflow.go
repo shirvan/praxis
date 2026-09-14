@@ -26,8 +26,7 @@ import (
 const applyDrainInterval = 2 * time.Second
 
 // minApplyDrainBudget is the floor for how long the delete workflow waits for
-// a running apply to settle before presuming it was hard-killed (e.g. via the
-// Restate admin API) and force-transitioning the deployment to Cancelled.
+// a running apply to settle before reporting that delete cannot safely begin.
 const minApplyDrainBudget = time.Minute
 
 // DeploymentDeleteWorkflow runs one asynchronous deployment-wide delete flow.
@@ -52,7 +51,8 @@ func (*DeploymentDeleteWorkflow) ServiceName() string {
 // applyDrainBudget returns how long Run waits for an in-progress apply to
 // settle: the largest per-resource provision timeout (in-flight driver calls
 // keep running after RequestCancel) plus one drain interval of margin, never
-// less than minApplyDrainBudget.
+// less than minApplyDrainBudget. Reaching this bound never changes the apply
+// state: elapsed time is not evidence that the apply invocation stopped.
 func (w *DeploymentDeleteWorkflow) applyDrainBudget(state *DeploymentState) time.Duration {
 	budget := minApplyDrainBudget
 	resources := planResourcesFromState(state)
@@ -100,17 +100,12 @@ func (w *DeploymentDeleteWorkflow) Run(ctx restate.WorkflowContext, req DeleteRe
 	// poll until the deployment reaches a terminal or deletable state to
 	// avoid concurrent mutation of resources.
 	//
-	// A hard-kill of the apply workflow via the Restate admin API leaves the
-	// state permanently at Running or Pending because the workflow exits before
-	// it can call finalizeDeployment. After the drain budget elapses we assume
-	// that scenario, force-transition the state to Cancelled, and proceed.
-	// This allows operators to flush stuck deployments by deleting them.
-	//
 	// The budget covers the largest per-resource provision timeout: after
 	// RequestCancel the apply stops dispatching new work, but deliberately
 	// lets in-flight driver operations finish, which can take minutes for
-	// slow resources (RDS, ACM). A 60s heuristic would start deleting
-	// resources whose Provision is still executing.
+	// slow resources (RDS, ACM). If the apply is still active at the deadline,
+	// leave its durable state untouched; an operator must wait for or recover
+	// that invocation before a delete can safely take ownership.
 	drainMaxPolls := int(w.applyDrainBudget(state) / applyDrainInterval)
 	drainPolls := 0
 	for state.Status == types.DeploymentRunning || state.Status == types.DeploymentPending {
@@ -118,20 +113,9 @@ func (w *DeploymentDeleteWorkflow) Run(ctx restate.WorkflowContext, req DeleteRe
 			return DeploymentResult{}, restate.TerminalError(fmt.Errorf("deployment %q changed from generation %d while waiting to delete", req.DeploymentKey, req.Generation), 409)
 		}
 		if drainPolls >= drainMaxPolls {
-			// Apply workflow is presumed dead. Force the state out of the
-			// transient status so the delete can proceed safely.
-			now, nowErr := currentTime(ctx)
-			if nowErr != nil {
-				return DeploymentResult{}, nowErr
-			}
-			if err := setDeploymentStatus(ctx, req.DeploymentKey, StatusUpdate{
-				Status:    types.DeploymentCancelled,
-				UpdatedAt: now,
-			}); err != nil {
-				return DeploymentResult{}, err
-			}
-			state.Status = types.DeploymentCancelled
-			break
+			return DeploymentResult{}, restate.TerminalError(fmt.Errorf(
+				"deployment %q apply generation %d did not reach a terminal state within %s; delete outcome is unknown until the apply is observed or recovered",
+				req.DeploymentKey, req.Generation, w.applyDrainBudget(state)), 409)
 		}
 		if err := restate.Sleep(ctx, applyDrainInterval); err != nil {
 			return DeploymentResult{}, err
@@ -187,6 +171,9 @@ func (w *DeploymentDeleteWorkflow) Run(ctx restate.WorkflowContext, req DeleteRe
 			Status: types.DeploymentFailed, Error: message, UpdatedAt: failedAt,
 		}); finalizeErr != nil {
 			return DeploymentResult{}, fmt.Errorf("%s; finalize failed deployment: %w", message, finalizeErr)
+		}
+		if err := emitDeploymentFailureTerminal(ctx, req.DeploymentKey, state.Workspace, state.Generation, failedAt, message); err != nil {
+			return DeploymentResult{}, err
 		}
 		return DeploymentResult{Key: req.DeploymentKey, Status: types.DeploymentFailed, Error: message}, nil
 	}

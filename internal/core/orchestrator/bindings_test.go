@@ -34,7 +34,7 @@ func TestProductionBindingsKeepInternalMutationsOffIngress(t *testing.T) {
 			name:       "deployment state",
 			definition: DeploymentStateDefinition(),
 			private: []string{
-				"InitDeployment", "SetStatus", "AwaitApproval", "UpdateResource", "Finalize",
+				"InitDeployment", "SetStatus", "AwaitApproval", "UpdateResource", "Finalize", "BeginDelete", "CompletePendingRemoval",
 				"RequestCancel", "HandleExternalDelete", "TransferResource", "AddTransferredResource",
 				"RemoveResource", "AddResource", "GetState", "GetPlanSnapshot", "IsCancelled",
 			},

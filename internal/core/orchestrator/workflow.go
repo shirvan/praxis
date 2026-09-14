@@ -227,6 +227,9 @@ func (w *DeploymentWorkflow) Run(ctx restate.WorkflowContext, plan DeploymentPla
 		if err := upsertDeploymentSummary(ctx, deploymentSummaryFromState(state)); err != nil {
 			return DeploymentResult{}, err
 		}
+		if err := emitDeploymentFailureTerminal(ctx, plan.Key, plan.Workspace, state.Generation, failedAt, message); err != nil {
+			return DeploymentResult{}, err
+		}
 		return DeploymentResult{Key: plan.Key, Status: types.DeploymentFailed, Error: message}, nil
 	}
 
@@ -918,6 +921,14 @@ func shouldAutoReplace(plan DeploymentPlan, err error) bool {
 	return plan.AllowReplace && drivers.IsReplacementRequired(err)
 }
 
+func emitDeploymentFailureTerminal(ctx restate.Context, deploymentKey, workspace string, generation int64, occurredAt time.Time, message string) error {
+	event, err := NewDeploymentTerminalEvent(deploymentKey, workspace, generation, occurredAt, types.DeploymentFailed, message)
+	if err != nil {
+		return err
+	}
+	return EmitDeploymentCloudEvent(ctx, event)
+}
+
 // cleanupPendingRemovals completes the provider action recorded by
 // InitDeployment before releasing the prior generation's ownership claim. It
 // is deliberately synchronous and ordered: dependencies are deleted after the
@@ -944,20 +955,61 @@ func cleanupPendingRemovals(
 		if err != nil {
 			return err
 		}
+		deleteTimeout, err := resolveDeleteTimeout(adapter, resource.Lifecycle)
+		if err != nil {
+			return fmt.Errorf("resolve removal timeout for %s: %w", resource.Name, err)
+		}
 		if orphan {
-			if err := clearProviderState(ctx, adapter, resource.Key); err != nil {
-				return fmt.Errorf("clear orphaned resource state for %s: %w", resource.Name, err)
+			timedOut, err := clearProviderStateWithTimeout(ctx, adapter, resource.Key, deleteTimeout)
+			if err != nil || timedOut {
+				message := fmt.Sprintf("clear orphaned resource state for %s", resource.Name)
+				if timedOut {
+					message += ": " + timeoutOutcomeMessage("removed resource state clear", deleteTimeout)
+					emitPendingRemovalTimeout(ctx, deploymentKey, state, resource, deleteTimeout, "removed resource state clear", message)
+				} else {
+					message += fmt.Sprintf(": %v", err)
+					emitPendingRemovalFailure(ctx, deploymentKey, state, resource, message)
+				}
+				return fmt.Errorf("%s", message)
 			}
 		} else {
 			if resource.Lifecycle != nil && resource.Lifecycle.PreventDestroy && !forceDelete {
-				return restate.TerminalError(fmt.Errorf("resource %s has lifecycle.preventDestroy enabled; refusing to remove or replace it", resource.Name), 409)
+				message := fmt.Sprintf("resource %s has lifecycle.preventDestroy enabled; refusing to remove or replace it", resource.Name)
+				policyEvent, eventErr := NewPolicyPreventedDestroyEvent(deploymentKey, state.Workspace, state.Generation, time.Time{}, resource.Name, resource.Kind, "remove-missing")
+				if eventErr == nil {
+					EmitDeploymentCloudEventBestEffort(ctx, policyEvent)
+				}
+				emitPendingRemovalFailure(ctx, deploymentKey, state, resource, message)
+				return restate.TerminalError(fmt.Errorf("%s", message), 409)
+			}
+			if resource.Lifecycle != nil && resource.Lifecycle.PreventDestroy && forceDelete {
+				overrideEvent, eventErr := NewForceDeleteOverrideEvent(deploymentKey, state.Workspace, state.Generation, time.Time{}, resource.Name, resource.Kind, "remove-missing")
+				if eventErr == nil {
+					EmitDeploymentCloudEventBestEffort(ctx, overrideEvent)
+				}
 			}
 			invocation, err := adapter.Delete(ctx, resource.Key)
 			if err != nil {
-				return fmt.Errorf("dispatch delete for removed resource %s: %w", resource.Name, err)
+				message := fmt.Sprintf("dispatch delete for removed resource %s: %v", resource.Name, err)
+				emitPendingRemovalFailure(ctx, deploymentKey, state, resource, message)
+				return fmt.Errorf("%s", message)
+			}
+			deadline := restate.After(ctx, deleteTimeout)
+			first, waitErr := restate.WaitFirst(ctx, invocation.Future(), deadline)
+			if waitErr != nil {
+				message := fmt.Sprintf("wait to delete removed resource %s: %v", resource.Name, waitErr)
+				emitPendingRemovalFailure(ctx, deploymentKey, state, resource, message)
+				return fmt.Errorf("%s", message)
+			}
+			if first == deadline {
+				message := timeoutOutcomeMessage("removed resource delete", deleteTimeout)
+				emitPendingRemovalTimeout(ctx, deploymentKey, state, resource, deleteTimeout, "removed resource delete", message)
+				return fmt.Errorf("%s: %s", resource.Name, message)
 			}
 			if err := invocation.Done(); err != nil {
-				return fmt.Errorf("delete removed resource %s: %w", resource.Name, err)
+				message := fmt.Sprintf("delete removed resource %s: %v", resource.Name, err)
+				emitPendingRemovalFailure(ctx, deploymentKey, state, resource, message)
+				return fmt.Errorf("%s", message)
 			}
 		}
 		if err := completePendingRemoval(ctx, deploymentKey, pending); err != nil {
@@ -970,6 +1022,37 @@ func cleanupPendingRemovals(
 func clearProviderState(ctx restate.Context, adapter provider.Adapter, key string) error {
 	_, err := restate.Object[restate.Void](ctx, adapter.ServiceName(), key, "ClearState").Request(restate.Void{})
 	return err
+}
+
+func clearProviderStateWithTimeout(ctx restate.Context, adapter provider.Adapter, key string, timeout time.Duration) (bool, error) {
+	future := restate.WithRequestType[restate.Void, restate.Void](
+		restate.Object[restate.Void](ctx, adapter.ServiceName(), key, "ClearState"),
+	).RequestFuture(restate.Void{})
+	deadline := restate.After(ctx, timeout)
+	first, err := restate.WaitFirst(ctx, future, deadline)
+	if err != nil {
+		return false, err
+	}
+	if first == deadline {
+		return true, nil
+	}
+	_, err = future.Response()
+	return false, err
+}
+
+func emitPendingRemovalFailure(ctx restate.Context, deploymentKey string, state *DeploymentState, resource ResourceState, message string) {
+	event, err := NewResourceDeleteErrorEvent(deploymentKey, state.Workspace, state.Generation, time.Time{}, resource.Name, resource.Kind, message)
+	if err == nil {
+		EmitDeploymentCloudEventBestEffort(ctx, event)
+	}
+}
+
+func emitPendingRemovalTimeout(ctx restate.Context, deploymentKey string, state *DeploymentState, resource ResourceState, timeout time.Duration, operation, message string) {
+	emitPendingRemovalFailure(ctx, deploymentKey, state, resource, message)
+	event, err := NewResourceTimeoutEvent(deploymentKey, state.Workspace, state.Generation, time.Time{}, resource.Name, resource.Kind, operation, timeout)
+	if err == nil {
+		EmitDeploymentCloudEventBestEffort(ctx, event)
+	}
 }
 
 // recordApplyFailure handles a resource-level failure during the apply workflow.
