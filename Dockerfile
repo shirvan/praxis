@@ -7,7 +7,10 @@
 
 # ── Shared build stage ──────────────────────────────────────────────────────
 
-FROM golang:1.25.14-alpine@sha256:1ae0735f00daffa3aaf1363a5184c0d2dc55c78e3db4ec70241cdac97bf84b59 AS builder
+FROM --platform=$BUILDPLATFORM golang:1.25.14-alpine@sha256:1ae0735f00daffa3aaf1363a5184c0d2dc55c78e3db4ec70241cdac97bf84b59 AS builder
+
+ARG TARGETOS
+ARG TARGETARCH
 
 WORKDIR /src
 
@@ -16,12 +19,12 @@ RUN go mod download
 
 COPY . .
 
-RUN CGO_ENABLED=0 go build -o /out/praxis-core          ./cmd/praxis-core
-RUN CGO_ENABLED=0 go build -o /out/praxis-storage        ./cmd/praxis-storage
-RUN CGO_ENABLED=0 go build -o /out/praxis-network        ./cmd/praxis-network
-RUN CGO_ENABLED=0 go build -o /out/praxis-compute        ./cmd/praxis-compute
-RUN CGO_ENABLED=0 go build -o /out/praxis-identity       ./cmd/praxis-identity
-RUN CGO_ENABLED=0 go build -o /out/praxis-monitoring     ./cmd/praxis-monitoring
+RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -o /out/praxis-core          ./cmd/praxis-core
+RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -o /out/praxis-storage        ./cmd/praxis-storage
+RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -o /out/praxis-network        ./cmd/praxis-network
+RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -o /out/praxis-compute        ./cmd/praxis-compute
+RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -o /out/praxis-identity       ./cmd/praxis-identity
+RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -o /out/praxis-monitoring     ./cmd/praxis-monitoring
 
 # ── Per-service runtime stages ──────────────────────────────────────────────
 
