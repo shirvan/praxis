@@ -14,7 +14,6 @@ package provider
 import (
 	"encoding/json"
 	"fmt"
-	"reflect"
 	"sort"
 	"strings"
 
@@ -327,16 +326,9 @@ func appendAcceptedInputDiffs(fields []types.FieldDiff, desired, accepted any, p
 	for _, path := range omitEmpty {
 		omitEmptySet[path] = struct{}{}
 	}
-	existing := make(map[string]struct{}, len(fields))
-	for _, field := range fields {
-		existing[field.Path] = struct{}{}
-	}
 	ordered := append([]string(nil), paths...)
 	sort.Strings(ordered)
 	for _, path := range ordered {
-		if _, ok := existing[path]; ok {
-			continue
-		}
 		name := strings.TrimPrefix(path, "spec.")
 		oldValue, oldOK := jsonValueAtPath(acceptedMap, name)
 		newValue, newOK := jsonValueAtPath(desiredMap, name)
@@ -351,12 +343,27 @@ func appendAcceptedInputDiffs(fields []types.FieldDiff, desired, accepted any, p
 				continue
 			}
 		}
-		if oldOK == newOK && reflect.DeepEqual(oldValue, newValue) {
-			continue
+		var acceptedDiffs []types.FieldDiff
+		appendJSONValueDiffs(&acceptedDiffs, path, oldValue, oldOK, newValue, newOK)
+		for _, diff := range acceptedDiffs {
+			if hasOverlappingFieldDiff(fields, diff.Path) {
+				continue
+			}
+			fields = append(fields, diff)
 		}
-		fields = append(fields, types.FieldDiff{Path: path, OldValue: valueOrNil(oldOK, oldValue), NewValue: valueOrNil(newOK, newValue)})
 	}
 	return types.MaskSensitiveFieldDiffs(fields, sensitive), nil
+}
+
+// hasOverlappingFieldDiff avoids presenting an accepted-input leaf alongside
+// a live provider diff for that same leaf or its containing object.
+func hasOverlappingFieldDiff(fields []types.FieldDiff, path string) bool {
+	for _, field := range fields {
+		if field.Path == path || strings.HasPrefix(field.Path, path+".") || strings.HasPrefix(path, field.Path+".") {
+			return true
+		}
+	}
+	return false
 }
 
 func jsonObject(value any) (map[string]any, error) {
@@ -384,13 +391,6 @@ func jsonValueAtPath(object map[string]any, path string) (any, bool) {
 		}
 	}
 	return current, true
-}
-
-func valueOrNil(ok bool, value any) any {
-	if !ok {
-		return nil
-	}
-	return value
 }
 
 func classifyPlanProbeError(err error) error {

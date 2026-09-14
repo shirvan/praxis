@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"sort"
 	"strconv"
 	"strings"
@@ -167,4 +168,87 @@ func flattenFieldDiffs(path string, value any, diffs *[]types.FieldDiff) {
 	default:
 		*diffs = append(*diffs, types.FieldDiff{Path: path, NewValue: typed})
 	}
+}
+
+// appendJSONValueDiffs compares two JSON values and appends one diff for each
+// changed leaf. It keeps an empty object or list as a leaf when it is added or
+// removed, because flattening it would otherwise erase that meaningful change.
+// Absent non-empty objects and lists are expanded, so a lifecycle ignore path
+// can select an individual nested value instead of the entire accepted input.
+func appendJSONValueDiffs(diffs *[]types.FieldDiff, path string, oldValue any, oldOK bool, newValue any, newOK bool) {
+	if oldOK == newOK && reflect.DeepEqual(oldValue, newValue) {
+		return
+	}
+
+	if !oldOK {
+		if value, ok := newValue.(map[string]any); ok && len(value) > 0 {
+			appendJSONValueDiffs(diffs, path, map[string]any{}, true, value, true)
+			return
+		}
+		if value, ok := newValue.([]any); ok && len(value) > 0 {
+			appendJSONValueDiffs(diffs, path, []any{}, true, value, true)
+			return
+		}
+		*diffs = append(*diffs, types.FieldDiff{Path: path, OldValue: nil, NewValue: newValue})
+		return
+	}
+	if !newOK {
+		if value, ok := oldValue.(map[string]any); ok && len(value) > 0 {
+			appendJSONValueDiffs(diffs, path, value, true, map[string]any{}, true)
+			return
+		}
+		if value, ok := oldValue.([]any); ok && len(value) > 0 {
+			appendJSONValueDiffs(diffs, path, value, true, []any{}, true)
+			return
+		}
+		*diffs = append(*diffs, types.FieldDiff{Path: path, OldValue: oldValue, NewValue: nil})
+		return
+	}
+
+	oldMap, oldIsMap := oldValue.(map[string]any)
+	newMap, newIsMap := newValue.(map[string]any)
+	if oldIsMap && newIsMap {
+		keys := make(map[string]struct{}, len(oldMap)+len(newMap))
+		for key := range oldMap {
+			keys[key] = struct{}{}
+		}
+		for key := range newMap {
+			keys[key] = struct{}{}
+		}
+		ordered := make([]string, 0, len(keys))
+		for key := range keys {
+			ordered = append(ordered, key)
+		}
+		sort.Strings(ordered)
+		for _, key := range ordered {
+			oldChild, oldChildOK := oldMap[key]
+			newChild, newChildOK := newMap[key]
+			appendJSONValueDiffs(diffs, path+"."+key, oldChild, oldChildOK, newChild, newChildOK)
+		}
+		return
+	}
+
+	oldList, oldIsList := oldValue.([]any)
+	newList, newIsList := newValue.([]any)
+	if oldIsList && newIsList {
+		length := len(oldList)
+		if len(newList) > length {
+			length = len(newList)
+		}
+		for index := 0; index < length; index++ {
+			var oldItem, newItem any
+			oldItemOK := index < len(oldList)
+			newItemOK := index < len(newList)
+			if oldItemOK {
+				oldItem = oldList[index]
+			}
+			if newItemOK {
+				newItem = newList[index]
+			}
+			appendJSONValueDiffs(diffs, path+"."+strconv.Itoa(index), oldItem, oldItemOK, newItem, newItemOK)
+		}
+		return
+	}
+
+	*diffs = append(*diffs, types.FieldDiff{Path: path, OldValue: oldValue, NewValue: newValue})
 }
