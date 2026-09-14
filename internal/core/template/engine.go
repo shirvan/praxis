@@ -57,31 +57,31 @@ type Engine struct {
 
 // lifecycleCUE defines the lifecycle-block contents accepted on all resource
 // types. It is compiled once and validated independently of provider schemas.
-const lifecycleCUE = `{
+const lifecycleCUE = `close({
 	reconcile?: "auto" | "observe"
 	preventDestroy?: bool
 	ignoreChanges?: [...string]
-	retry?: {
+	retry?: close({
 		maxRetries?: int & >=0
 		baseDelay?: string
 		maxDelay?: string
-	}
-	timeouts?: {
+	})
+	timeouts?: close({
 		create?: string
 		update?: string
 		delete?: string
-	}
+	})
 	deletionPolicy?: *"Delete" | "Orphan"
-	wait?: {
+	wait?: close({
 		enabled?: bool
 		pollInterval?: string
 		maxWait?: string
-	}
-	recovery?: {
+	})
+	recovery?: close({
 		mode?: *"Automatic" | "Manual"
 		timeout?: string
-	}
-}`
+	})
+})`
 
 // NewEngine creates an engine that loads provider schemas from schemaDir.
 // The CUE context and lifecycle extension are compiled once and reused for

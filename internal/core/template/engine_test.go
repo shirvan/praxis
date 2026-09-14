@@ -947,9 +947,34 @@ resources: bucket: {
 	lifecycle: reconcile: "sometimes"
 	spec: region: "us-east-1"
 }
+
 `), nil)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "reconcile")
+}
+
+func TestEngine_EvaluateBytes_RejectsUnknownLifecycleFields(t *testing.T) {
+	absSchemaDir, err := filepath.Abs(filepath.Join("..", "..", "..", "schemas", "aws"))
+	require.NoError(t, err)
+	eng := NewEngine(absSchemaDir)
+
+	_, err = eng.EvaluateBytes([]byte(`
+resources: bucket: {
+	kind: "S3Bucket"
+	metadata: name: "test-bucket"
+	lifecycle: {
+		preventDestroy: true
+		preventDestory: true
+		recovery: {
+			mode: "Automatic"
+			managedDriftCorrection: false
+		}
+	}
+	spec: region: "us-east-1"
+}
+`), nil)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "invalid lifecycle block")
 }
 
 func TestEngine_EvaluateBytes_LifecycleBlockOptional(t *testing.T) {
