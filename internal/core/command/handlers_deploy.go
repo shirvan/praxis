@@ -5,8 +5,8 @@
 // template's declared variable schema before evaluation. This provides a
 // stricter contract for production workflows and CI/CD pipelines.
 //
-// Aside from the upfront schema validation, Deploy follows the same pipeline
-// as Apply: compileTemplate → deriveDeploymentKey → submitDeployment.
+// Deploy follows the same pipeline as Apply: resolve and validate inputs,
+// compileTemplate → deriveDeploymentKey → submitDeployment.
 package command
 
 import (
@@ -15,8 +15,6 @@ import (
 
 	restate "github.com/restatedev/sdk-go"
 
-	"github.com/shirvan/praxis/internal/core/registry"
-	"github.com/shirvan/praxis/internal/core/template"
 	"github.com/shirvan/praxis/pkg/types"
 )
 
@@ -25,11 +23,11 @@ import (
 // the full pipeline.
 //
 // Flow:
-//  1. Fetch the template's variable schema from the registry.
-//  2. Validate variables against the schema (fast preflight).
-//  3. Resolve workspace defaults and compile the template.
-//  4. Derive deployment key if not provided.
-//  5. Submit the deployment workflow (identical to Apply's submission path).
+//  1. Resolve workspace defaults and validate merged variables against the
+//     registered template's schema.
+//  2. Compile the template.
+//  3. Derive deployment key if not provided.
+//  4. Submit the deployment workflow (identical to Apply's submission path).
 func (s *PraxisCommandService) Deploy(ctx restate.Context, req DeployRequest) (DeployResponse, error) {
 	templateName := strings.TrimSpace(req.Template)
 	if templateName == "" {
@@ -37,26 +35,11 @@ func (s *PraxisCommandService) Deploy(ctx restate.Context, req DeployRequest) (D
 			fmt.Errorf("template name is required"), 400)
 	}
 
-	// Fetch variable schema from registry (shared handler — no lock).
-	// The shared handler (ObjectSharedContext) avoids acquiring the per-key
-	// lock so concurrent reads don't block each other.
-	schema, err := restate.Object[types.VariableSchema](
-		ctx, registry.TemplateRegistryServiceName, templateName, "GetVariableSchema",
-	).Request(restate.Void{})
+	account, mergedVars, err := s.prepareRegisteredTemplateRequest(
+		ctx, templateName, req.Account, req.Workspace, req.Variables,
+	)
 	if err != nil {
 		return DeployResponse{}, err
-	}
-
-	// Fast preflight validation — reject bad variables before the CUE
-	// pipeline. This catches missing required vars and type mismatches
-	// without paying the cost of full CUE evaluation.
-	if err := template.ValidateVariables(schema, req.Variables); err != nil {
-		return DeployResponse{}, restate.TerminalError(err, 400)
-	}
-
-	account, mergedVars, err := s.resolveWorkspaceDefaults(ctx, req.Account, req.Workspace, req.Variables)
-	if err != nil {
-		return DeployResponse{}, restate.TerminalError(err, 400)
 	}
 
 	// Compile the template via the pipeline using a TemplateRef (the

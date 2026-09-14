@@ -18,8 +18,6 @@ import (
 	restate "github.com/restatedev/sdk-go"
 
 	"github.com/shirvan/praxis/internal/core/orchestrator"
-	"github.com/shirvan/praxis/internal/core/registry"
-	"github.com/shirvan/praxis/internal/core/template"
 	"github.com/shirvan/praxis/pkg/types"
 )
 
@@ -28,11 +26,10 @@ import (
 // plan diff without submitting a workflow.
 //
 // Flow:
-//  1. Fetch the variable schema from the template registry (shared handler,
-//     no exclusive lock on the virtual object).
-//  2. Validate request variables against the schema (fast preflight).
-//  3. Resolve workspace defaults and compile the template.
-//  4. Compute per-resource diffs via provider adapters.
+//  1. Resolve workspace defaults and validate merged variables against the
+//     registered template's schema.
+//  2. Compile the template.
+//  3. Compute per-resource diffs via provider adapters.
 func (s *PraxisCommandService) PlanDeploy(ctx restate.Context, req PlanDeployRequest) (PlanDeployResponse, error) {
 	templateName := strings.TrimSpace(req.Template)
 	if templateName == "" {
@@ -40,26 +37,11 @@ func (s *PraxisCommandService) PlanDeploy(ctx restate.Context, req PlanDeployReq
 			fmt.Errorf("template name is required"), 400)
 	}
 
-	// Fetch variable schema from the registry virtual object via a shared
-	// (read-only) handler. This does not acquire the per-key lock, so
-	// multiple PlanDeploy calls for the same template can run concurrently.
-	schema, err := restate.Object[types.VariableSchema](
-		ctx, registry.TemplateRegistryServiceName, templateName, "GetVariableSchema",
-	).Request(restate.Void{})
+	account, mergedVars, err := s.prepareRegisteredTemplateRequest(
+		ctx, templateName, req.Account, req.Workspace, req.Variables,
+	)
 	if err != nil {
 		return PlanDeployResponse{}, err
-	}
-
-	// Fast preflight validation: reject bad variables before the expensive
-	// CUE evaluation pipeline. This catches missing required variables and
-	// type mismatches early.
-	if err := template.ValidateVariables(schema, req.Variables); err != nil {
-		return PlanDeployResponse{}, restate.TerminalError(err, 400)
-	}
-
-	account, mergedVars, err := s.resolveWorkspaceDefaults(ctx, req.Account, req.Workspace, req.Variables)
-	if err != nil {
-		return PlanDeployResponse{}, restate.TerminalError(err, 400)
 	}
 
 	// Compile using a TemplateRef so the pipeline fetches the source from
