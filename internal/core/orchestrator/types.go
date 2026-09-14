@@ -59,6 +59,10 @@ const (
 	// StateMoveWorkflowServiceName durably coordinates cross-deployment moves.
 	StateMoveWorkflowServiceName = "StateMoveWorkflow"
 
+	// StateMoveCoordinatorServiceName serializes opposite-direction state moves
+	// before either deployment object lock is acquired.
+	StateMoveCoordinatorServiceName = "StateMoveCoordinator"
+
 	// DeploymentStateServiceName is the Restate Virtual Object that stores the
 	// durable per-deployment lifecycle record.
 	DeploymentStateServiceName = "DeploymentStateObj"
@@ -86,6 +90,11 @@ const (
 
 	// EventBusGlobalKey is the fixed key used by the event bus object.
 	EventBusGlobalKey = "global"
+
+	// StateMoveCoordinatorGlobalKey is the one lock used for cross-deployment
+	// moves. Moves are rare and must not acquire deployment locks in opposite
+	// directions.
+	StateMoveCoordinatorGlobalKey = "global"
 
 	// NotificationSinkConfigGlobalKey is the fixed key used by sink configuration.
 	NotificationSinkConfigGlobalKey = "global"

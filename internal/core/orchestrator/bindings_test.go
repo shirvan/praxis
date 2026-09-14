@@ -31,6 +31,16 @@ func TestProductionBindingsKeepInternalMutationsOffIngress(t *testing.T) {
 			private:    []string{"Run"},
 		},
 		{
+			name:       "state move workflow",
+			definition: StateMoveWorkflowDefinition(),
+			private:    []string{"Run"},
+		},
+		{
+			name:       "state move coordinator",
+			definition: StateMoveCoordinatorDefinition(),
+			private:    []string{"Transfer"},
+		},
+		{
 			name:       "deployment state",
 			definition: DeploymentStateDefinition(),
 			private: []string{

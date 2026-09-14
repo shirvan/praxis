@@ -86,7 +86,10 @@ func main() {
 		// DeploymentRollbackWorkflow: durable workflow for deployment rollbacks.
 		Bind(orchestrator.DeploymentRollbackWorkflowDefinition(orchestrator.NewDeploymentRollbackWorkflow(providers), rp)).
 		// StateMoveWorkflow: durable cross-deployment state and ownership transfer.
-		Bind(restate.Reflect(orchestrator.StateMoveWorkflow{}, rp)).
+		Bind(orchestrator.StateMoveWorkflowDefinition(rp)).
+		// StateMoveCoordinator serializes cross-deployment transfers before either
+		// deployment object lock is held.
+		Bind(orchestrator.StateMoveCoordinatorDefinition(rp)).
 		// DeploymentStateObj: per-deployment read model (status, resources, errors).
 		Bind(orchestrator.DeploymentStateDefinition(rp)).
 		// DeploymentIndex: cross-deployment listing and search index.

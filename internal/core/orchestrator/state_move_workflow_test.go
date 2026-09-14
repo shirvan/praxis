@@ -48,6 +48,7 @@ func initializeStateMoveDeployment(t *testing.T, client *ingress.Client, plan De
 func TestStateMoveWorkflow_TransfersStateOutputsOwnershipAndIsIdempotent(t *testing.T) {
 	env := restatetest.Start(t,
 		restate.Reflect(StateMoveWorkflow{}),
+		restate.Reflect(StateMoveCoordinator{}),
 		restate.Reflect(DeploymentStateObj{}),
 		restate.Reflect(ResourceEventOwnerObj{}),
 		restate.Reflect(ResourceIndex{}),
@@ -115,6 +116,7 @@ func TestStateMoveWorkflow_TransfersStateOutputsOwnershipAndIsIdempotent(t *test
 func TestStateMoveWorkflow_DestinationConflictLeavesSourceOwnedAndTracked(t *testing.T) {
 	env := restatetest.Start(t,
 		restate.Reflect(StateMoveWorkflow{}),
+		restate.Reflect(StateMoveCoordinator{}),
 		restate.Reflect(DeploymentStateObj{}),
 		restate.Reflect(ResourceEventOwnerObj{}),
 		restate.Reflect(ResourceIndex{}),
@@ -153,4 +155,60 @@ func TestStateMoveWorkflow_DestinationConflictLeavesSourceOwnedAndTracked(t *tes
 	require.NotNil(t, owner)
 	assert.Equal(t, sourcePlan.Key, owner.StreamKey)
 	assert.Equal(t, "bucket", owner.ResourceName)
+}
+
+func TestStateMoveWorkflow_SerializesOppositeDirectionTransfers(t *testing.T) {
+	env := restatetest.Start(t,
+		restate.Reflect(StateMoveWorkflow{}),
+		restate.Reflect(StateMoveCoordinator{}),
+		restate.Reflect(DeploymentStateObj{}),
+		restate.Reflect(ResourceEventOwnerObj{}),
+		restate.Reflect(ResourceIndex{}),
+	)
+	client := env.Ingress()
+	left := stateMoveTestPlan("move-left", "left-resource", "left-bucket")
+	right := stateMoveTestPlan("move-right", "right-resource", "right-bucket")
+	initializeStateMoveDeployment(t, client, left)
+	initializeStateMoveDeployment(t, client, right)
+
+	type moveResult struct {
+		response types.StateMvResponse
+		err      error
+	}
+	results := make(chan moveResult, 2)
+	go func() {
+		response, err := ingress.Workflow[types.StateMvRequest, types.StateMvResponse](
+			client, StateMoveWorkflowServiceName, "move-left-right", "Run",
+		).Request(t.Context(), types.StateMvRequest{
+			SourceDeployment: left.Key, ResourceName: "left-resource", DestDeployment: right.Key, NewName: "from-left", SourceGeneration: 1,
+		})
+		results <- moveResult{response: response, err: err}
+	}()
+	go func() {
+		response, err := ingress.Workflow[types.StateMvRequest, types.StateMvResponse](
+			client, StateMoveWorkflowServiceName, "move-right-left", "Run",
+		).Request(t.Context(), types.StateMvRequest{
+			SourceDeployment: right.Key, ResourceName: "right-resource", DestDeployment: left.Key, NewName: "from-right", SourceGeneration: 1,
+		})
+		results <- moveResult{response: response, err: err}
+	}()
+
+	for range 2 {
+		select {
+		case result := <-results:
+			require.NoError(t, result.err)
+			assert.Contains(t, []string{"from-left", "from-right"}, result.response.NewName)
+		case <-time.After(5 * time.Second):
+			t.Fatal("opposite-direction state moves did not complete")
+		}
+	}
+
+	leftState, err := ingress.Object[restate.Void, *DeploymentState](client, DeploymentStateServiceName, left.Key, "GetState").Request(t.Context(), restate.Void{})
+	require.NoError(t, err)
+	rightState, err := ingress.Object[restate.Void, *DeploymentState](client, DeploymentStateServiceName, right.Key, "GetState").Request(t.Context(), restate.Void{})
+	require.NoError(t, err)
+	assert.Contains(t, leftState.Resources, "from-right")
+	assert.NotContains(t, leftState.Resources, "left-resource")
+	assert.Contains(t, rightState.Resources, "from-left")
+	assert.NotContains(t, rightState.Resources, "right-resource")
 }

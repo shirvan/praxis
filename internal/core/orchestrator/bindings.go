@@ -31,6 +31,22 @@ func DeploymentRollbackWorkflowDefinition(workflow *DeploymentRollbackWorkflow, 
 	return definition
 }
 
+// StateMoveWorkflowDefinition keeps cross-deployment moves behind the command
+// service validation boundary.
+func StateMoveWorkflowDefinition(opts ...restate.ServiceDefinitionOption) restate.ServiceDefinition {
+	definition := restate.Reflect(StateMoveWorkflow{}, opts...)
+	definition.ConfigureHandler("Run", restate.WithIngressPrivate(true))
+	return definition
+}
+
+// StateMoveCoordinatorDefinition prevents callers from bypassing workflow
+// validation while retaining the global serialization lock for state moves.
+func StateMoveCoordinatorDefinition(opts ...restate.ServiceDefinitionOption) restate.ServiceDefinition {
+	definition := restate.Reflect(StateMoveCoordinator{}, opts...)
+	definition.ConfigureHandler("Transfer", restate.WithIngressPrivate(true))
+	return definition
+}
+
 // DeploymentStateDefinition builds the production binding. Lifecycle state
 // mutations are service-internal: public callers must use the command service
 // or StateMoveWorkflow so validation, policy, ownership, and audit boundaries
