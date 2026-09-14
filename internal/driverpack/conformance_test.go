@@ -138,7 +138,7 @@ var requiredHandlers = map[string]handlerContract{
 	"Provision":  {mode: "EXCLUSIVE", hasInput: true, hasOutput: true},
 	"Import":     {mode: "EXCLUSIVE", hasInput: true, hasOutput: true},
 	"Delete":     {mode: "EXCLUSIVE"},
-	"Reconcile":  {mode: "EXCLUSIVE", hasOutput: true},
+	"Reconcile":  {mode: "EXCLUSIVE", hasInput: true, hasOutput: true},
 	"GetStatus":  {mode: "SHARED", hasOutput: true},
 	"GetOutputs": {mode: "SHARED", hasOutput: true},
 	"GetInputs":  {mode: "SHARED", hasOutput: true},

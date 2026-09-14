@@ -164,6 +164,7 @@ func setupCoreStack(t *testing.T, extraServices ...restate.ServiceDefinition) *c
 		restate.Reflect(rollbackWorkflow),
 		// Cross-deployment state move workflow
 		restate.Reflect(orchestrator.StateMoveWorkflow{}),
+		restate.Reflect(orchestrator.StateMoveCoordinator{}),
 		// Durable deployment state
 		restate.Reflect(orchestrator.DeploymentStateObj{}),
 		// Global deployment index

@@ -108,6 +108,7 @@ func setupFullStack(t *testing.T) *lifecycleTestEnv {
 		restate.Reflect(deleteWorkflow),
 		restate.Reflect(rollbackWorkflow),
 		restate.Reflect(orchestrator.StateMoveWorkflow{}),
+		restate.Reflect(orchestrator.StateMoveCoordinator{}),
 		restate.Reflect(orchestrator.DeploymentStateObj{}),
 		restate.Reflect(orchestrator.DeploymentIndex{}),
 		restate.Reflect(orchestrator.ResourceIndex{}),
