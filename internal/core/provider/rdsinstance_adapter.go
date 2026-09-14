@@ -115,7 +115,9 @@ func rdsInstanceDescriptor() GenericDescriptor[rdsinstance.RDSInstanceSpec, rdsi
 		DiffFields: func(desired rdsinstance.RDSInstanceSpec, observed rdsinstance.ObservedState, _ rdsinstance.RDSInstanceOutputs) []types.FieldDiff {
 			return rdsinstance.ComputeFieldDiffs(desired, observed)
 		},
-		SensitiveFields: []string{"spec.masterUserPassword"},
+		SensitiveFields:              []string{"spec.masterUserPassword"},
+		AcceptedInputFields:          []string{"spec.masterUserPassword"},
+		OmitEmptyAcceptedInputFields: []string{"spec.masterUserPassword"},
 	}
 }
 

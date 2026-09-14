@@ -119,6 +119,9 @@ func ec2Descriptor() GenericDescriptor[ec2.EC2InstanceSpec, ec2.EC2InstanceOutpu
 		DiffFields: func(desired ec2.EC2InstanceSpec, observed ec2.ObservedState, _ ec2.EC2InstanceOutputs) []types.FieldDiff {
 			return ec2.ComputeFieldDiffs(desired, observed)
 		},
+		// UserData and RootVolume are immutable launch inputs and are not
+		// returned by the instance describe API.
+		AcceptedInputFields: []string{"spec.rootVolume", "spec.userData"},
 	}
 }
 

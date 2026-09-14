@@ -114,6 +114,7 @@ func lambdaDescriptor() GenericDescriptor[lambda.LambdaFunctionSpec, lambda.Lamb
 		DiffFields: func(desired lambda.LambdaFunctionSpec, observed lambda.ObservedState, _ lambda.LambdaFunctionOutputs) []types.FieldDiff {
 			return lambda.ComputeFieldDiffs(desired, observed)
 		},
+		AcceptedInputFields: []string{"spec.code"},
 	}
 }
 

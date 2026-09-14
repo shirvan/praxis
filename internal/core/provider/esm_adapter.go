@@ -88,6 +88,9 @@ func esmDescriptor() GenericDescriptor[esm.EventSourceMappingSpec, esm.EventSour
 		DiffFields: func(desired esm.EventSourceMappingSpec, observed esm.ObservedState, _ esm.EventSourceMappingOutputs) []types.FieldDiff {
 			return esm.ComputeFieldDiffs(desired, observed)
 		},
+		// Starting position is immutable, but AWS does not return the original
+		// requested value. The kernel retains both fields in GetInputs.
+		AcceptedInputFields: []string{"spec.startingPosition", "spec.startingPositionTimestamp"},
 	}
 }
 

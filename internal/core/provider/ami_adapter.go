@@ -122,6 +122,9 @@ func amiDescriptor(staticAPI ami.AMIAPI) GenericDescriptor[ami.AMISpec, ami.AMIO
 		DiffFields: func(desired ami.AMISpec, observed ami.ObservedState, _ ami.AMIOutputs) []types.FieldDiff {
 			return ami.ComputeFieldDiffs(desired, observed)
 		},
+		// Source is immutable and is only retained in GetInputs; AWS image
+		// descriptions cannot reconstruct the requested snapshot/copy source.
+		AcceptedInputFields: []string{"spec.source"},
 	}
 }
 

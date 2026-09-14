@@ -102,6 +102,9 @@ func keyPairDescriptor() GenericDescriptor[keypair.KeyPairSpec, keypair.KeyPairO
 		DiffFields: func(desired keypair.KeyPairSpec, observed keypair.ObservedState, _ keypair.KeyPairOutputs) []types.FieldDiff {
 			return keypair.ComputeFieldDiffs(desired, observed)
 		},
+		// PublicKeyMaterial is a create-only input and is not exposed by
+		// DescribeKeyPair, but the kernel retains it in GetInputs.
+		AcceptedInputFields: []string{"spec.publicKeyMaterial"},
 	}
 }
 

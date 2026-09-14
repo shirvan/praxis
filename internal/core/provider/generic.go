@@ -14,6 +14,8 @@ package provider
 import (
 	"encoding/json"
 	"fmt"
+	"reflect"
+	"sort"
 	"strings"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -110,6 +112,17 @@ type GenericDescriptor[S any, O any, Obs any] struct {
 	// "(sensitive)". Matching is by exact path or dotted prefix, so
 	// "spec.value" also masks "spec.value.nested".
 	SensitiveFields []string
+
+	// AcceptedInputFields lists desired fields whose values are retained by the
+	// driver but cannot be observed from the provider API (for example Lambda
+	// code artifacts and an RDS password). Generic planning compares these
+	// fields with the driver's accepted GetInputs snapshot.
+	AcceptedInputFields []string
+
+	// OmitEmptyAcceptedInputFields lists accepted fields for which an empty
+	// desired string means the input was omitted. This is deliberately
+	// explicit because an empty value is a meaningful update for most fields.
+	OmitEmptyAcceptedInputFields []string
 }
 
 // GenericAdapter implements Adapter for any resource kind described by a
@@ -281,10 +294,100 @@ func (a *GenericAdapter[S, O, Obs]) Plan(ctx restate.Context, key string, accoun
 	}
 
 	fields := a.desc.DiffFields(desired, result.State, outputs)
+	if len(a.desc.AcceptedInputFields) > 0 {
+		accepted, getErr := restate.Object[S](ctx, a.ServiceName(), key, "GetInputs").Request(restate.Void{})
+		if getErr != nil {
+			return "", nil, fmt.Errorf("%s Plan: failed to read accepted inputs for key %q: %w", a.Kind(), key, getErr)
+		}
+		var appendErr error
+		fields, appendErr = appendAcceptedInputDiffs(fields, desired, accepted, a.desc.AcceptedInputFields, a.desc.OmitEmptyAcceptedInputFields, a.desc.SensitiveFields)
+		if appendErr != nil {
+			return "", nil, fmt.Errorf("%s Plan: compare accepted inputs for key %q: %w", a.Kind(), key, appendErr)
+		}
+	}
 	if len(fields) == 0 {
 		return types.OpNoOp, nil, nil
 	}
 	return types.OpUpdate, types.MaskSensitiveFieldDiffs(fields, a.desc.SensitiveFields), nil
+}
+
+func appendAcceptedInputDiffs(fields []types.FieldDiff, desired, accepted any, paths, omitEmpty, sensitive []string) ([]types.FieldDiff, error) {
+	desiredMap, err := jsonObject(desired)
+	if err != nil {
+		return nil, err
+	}
+	acceptedMap, err := jsonObject(accepted)
+	if err != nil {
+		return nil, err
+	}
+	omitEmptySet := make(map[string]struct{}, len(omitEmpty))
+	for _, path := range omitEmpty {
+		omitEmptySet[path] = struct{}{}
+	}
+	existing := make(map[string]struct{}, len(fields))
+	for _, field := range fields {
+		existing[field.Path] = struct{}{}
+	}
+	ordered := append([]string(nil), paths...)
+	sort.Strings(ordered)
+	for _, path := range ordered {
+		if _, ok := existing[path]; ok {
+			continue
+		}
+		name := strings.TrimPrefix(path, "spec.")
+		oldValue, oldOK := jsonValueAtPath(acceptedMap, name)
+		newValue, newOK := jsonValueAtPath(desiredMap, name)
+		// An absent or empty write-only string is an omitted update (RDS
+		// passwords use this convention); preserve the accepted value without
+		// a diff. Other fields may intentionally clear to an empty string.
+		if _, omitted := omitEmptySet[path]; omitted {
+			if !newOK {
+				continue
+			}
+			if value, ok := newValue.(string); ok && value == "" {
+				continue
+			}
+		}
+		if oldOK == newOK && reflect.DeepEqual(oldValue, newValue) {
+			continue
+		}
+		fields = append(fields, types.FieldDiff{Path: path, OldValue: valueOrNil(oldOK, oldValue), NewValue: valueOrNil(newOK, newValue)})
+	}
+	return types.MaskSensitiveFieldDiffs(fields, sensitive), nil
+}
+
+func jsonObject(value any) (map[string]any, error) {
+	encoded, err := json.Marshal(value)
+	if err != nil {
+		return nil, err
+	}
+	var object map[string]any
+	if err := json.Unmarshal(encoded, &object); err != nil {
+		return nil, err
+	}
+	return object, nil
+}
+
+func jsonValueAtPath(object map[string]any, path string) (any, bool) {
+	var current any = object
+	for _, segment := range strings.Split(path, ".") {
+		values, ok := current.(map[string]any)
+		if !ok {
+			return nil, false
+		}
+		current, ok = values[segment]
+		if !ok {
+			return nil, false
+		}
+	}
+	return current, true
+}
+
+func valueOrNil(ok bool, value any) any {
+	if !ok {
+		return nil
+	}
+	return value
 }
 
 func classifyPlanProbeError(err error) error {

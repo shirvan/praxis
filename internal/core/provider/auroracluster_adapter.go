@@ -106,7 +106,9 @@ func auroraClusterDescriptor() GenericDescriptor[auroracluster.AuroraClusterSpec
 		DiffFields: func(desired auroracluster.AuroraClusterSpec, observed auroracluster.ObservedState, _ auroracluster.AuroraClusterOutputs) []types.FieldDiff {
 			return auroracluster.ComputeFieldDiffs(desired, observed)
 		},
-		SensitiveFields: []string{"spec.masterUserPassword"},
+		SensitiveFields:              []string{"spec.masterUserPassword"},
+		AcceptedInputFields:          []string{"spec.masterUserPassword"},
+		OmitEmptyAcceptedInputFields: []string{"spec.masterUserPassword"},
 	}
 }
 

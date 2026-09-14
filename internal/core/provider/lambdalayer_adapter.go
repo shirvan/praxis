@@ -83,7 +83,8 @@ func lambdaLayerDescriptor() GenericDescriptor[lambdalayer.LambdaLayerSpec, lamb
 		NewLookupProbe: func(cfg aws.Config) LookupProbeFunc[lambdalayer.LambdaLayerOutputs] {
 			return lambdaLayerLookupProbe(lambdalayer.NewLayerAPI(awsclient.NewLambdaClient(cfg)))
 		},
-		DiffFields: lambdalayer.ComputeFieldDiffs,
+		DiffFields:          lambdalayer.ComputeFieldDiffs,
+		AcceptedInputFields: []string{"spec.code"},
 	}
 }
 
