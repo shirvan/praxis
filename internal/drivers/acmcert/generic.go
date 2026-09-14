@@ -101,7 +101,7 @@ func (o *genericCertificateOperations) Create(ctx restate.ObjectContext, desired
 
 func (o *genericCertificateOperations) Converge(ctx restate.ObjectContext, desired ACMCertificateSpec, observed ObservedState, currentOutputs ACMCertificateOutputs) (ACMCertificateOutputs, error) {
 	if err := validateImmutableFields(desired, observed); err != nil {
-		return currentOutputs, restate.TerminalError(fmt.Errorf("ACM certificate identity is immutable: %w; delete and reprovision", err), 409)
+		return currentOutputs, drivers.ReplacementRequired(fmt.Errorf("ACM certificate identity is immutable: %w; delete and reprovision", err))
 	}
 	api, _, err := o.apiForAccount(ctx, desired.Account)
 	if err != nil {

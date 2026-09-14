@@ -138,15 +138,15 @@ func (o *genericOperations) Create(ctx restate.ObjectContext, desired NATGateway
 func (o *genericOperations) ConvergeProvisionChange(_ restate.ObjectContext, previous, next NATGatewaySpec, _ ObservedState, currentOutputs NATGatewayOutputs) (NATGatewayOutputs, error) {
 	switch {
 	case previous.Account != next.Account:
-		return currentOutputs, restate.TerminalError(fmt.Errorf("account is immutable; delete and reprovision to change it"), 409)
+		return currentOutputs, drivers.ReplacementRequired(fmt.Errorf("account is immutable; delete and reprovision to change it"))
 	case previous.Region != next.Region:
-		return currentOutputs, restate.TerminalError(fmt.Errorf("region is immutable; delete and reprovision to change it"), 409)
+		return currentOutputs, drivers.ReplacementRequired(fmt.Errorf("region is immutable; delete and reprovision to change it"))
 	case previous.SubnetId != next.SubnetId:
-		return currentOutputs, restate.TerminalError(fmt.Errorf("subnetId is immutable; delete and reprovision to change it"), 409)
+		return currentOutputs, drivers.ReplacementRequired(fmt.Errorf("subnetId is immutable; delete and reprovision to change it"))
 	case previous.ConnectivityType != next.ConnectivityType:
-		return currentOutputs, restate.TerminalError(fmt.Errorf("connectivityType is immutable; delete and reprovision to change it"), 409)
+		return currentOutputs, drivers.ReplacementRequired(fmt.Errorf("connectivityType is immutable; delete and reprovision to change it"))
 	case previous.AllocationId != next.AllocationId:
-		return currentOutputs, restate.TerminalError(fmt.Errorf("allocationId is immutable; delete and reprovision to change it"), 409)
+		return currentOutputs, drivers.ReplacementRequired(fmt.Errorf("allocationId is immutable; delete and reprovision to change it"))
 	default:
 		return currentOutputs, nil
 	}
@@ -154,7 +154,7 @@ func (o *genericOperations) ConvergeProvisionChange(_ restate.ObjectContext, pre
 
 func (o *genericOperations) Converge(ctx restate.ObjectContext, desired NATGatewaySpec, observed ObservedState, currentOutputs NATGatewayOutputs) (NATGatewayOutputs, error) {
 	if err := validateNATImmutableIdentity(desired, observed); err != nil {
-		return currentOutputs, restate.TerminalError(err, 409)
+		return currentOutputs, drivers.ReplacementRequired(err)
 	}
 	if drivers.TagsMatch(desired.Tags, observed.Tags) {
 		return currentOutputs, nil

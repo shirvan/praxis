@@ -118,13 +118,13 @@ func (o *genericOperations) Create(ctx restate.ObjectContext, desired AMISpec) (
 }
 func (o *genericOperations) ConvergeProvisionChange(_ restate.ObjectContext, previous, next AMISpec, _ ObservedState, currentOutputs AMIOutputs) (AMIOutputs, error) {
 	if previous.Name != "" && previous.Name != next.Name || !reflect.DeepEqual(previous.Source, next.Source) {
-		return currentOutputs, restate.TerminalError(fmt.Errorf("AMI name and source are immutable; delete and reprovision the AMI"), 409)
+		return currentOutputs, drivers.ReplacementRequired(fmt.Errorf("AMI name and source are immutable; delete and reprovision the AMI"))
 	}
 	return currentOutputs, nil
 }
 func (o *genericOperations) Converge(ctx restate.ObjectContext, desired AMISpec, observed ObservedState, currentOutputs AMIOutputs) (AMIOutputs, error) {
 	if desired.Name != observed.Name {
-		return currentOutputs, restate.TerminalError(fmt.Errorf("AMI name is immutable; delete and reprovision the AMI"), 409)
+		return currentOutputs, drivers.ReplacementRequired(fmt.Errorf("AMI name is immutable; delete and reprovision the AMI"))
 	}
 	if owner := observed.Tags["praxis:managed-key"]; owner != "" && owner != desired.ManagedKey {
 		return currentOutputs, restate.TerminalError(fmt.Errorf("AMI is owned by Praxis object %q", owner), 409)

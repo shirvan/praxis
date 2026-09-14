@@ -119,7 +119,7 @@ func (o *genericOperations) Create(ctx restate.ObjectContext, desired ECSCluster
 
 func (o *genericOperations) Converge(ctx restate.ObjectContext, desired ECSClusterSpec, observed ObservedState, currentOutputs ECSClusterOutputs) (ECSClusterOutputs, error) {
 	if desired.Name != observed.Name {
-		return currentOutputs, restate.TerminalError(fmt.Errorf("name is immutable; delete and reprovision the ECS cluster to change it from %s to %s", observed.Name, desired.Name), 409)
+		return currentOutputs, drivers.ReplacementRequired(fmt.Errorf("name is immutable; delete and reprovision the ECS cluster to change it from %s to %s", observed.Name, desired.Name))
 	}
 	if owner := strings.TrimSpace(observed.Tags["praxis:managed-key"]); owner != "" && owner != desired.ManagedKey {
 		return currentOutputs, restate.TerminalError(fmt.Errorf("ECS cluster %s is owned by Praxis object %q, not %q", observed.Name, owner, desired.ManagedKey), 409)

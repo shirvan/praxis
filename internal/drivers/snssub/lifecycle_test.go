@@ -529,7 +529,7 @@ func TestGenericSNSSubscriptionRejectsImmutableIdentityChanges(t *testing.T) {
 			_, err := ingress.Object[types.ProvisionRequest, SNSSubscriptionOutputs](client, ServiceName, key, "Provision").Request(t.Context(), drivertest.ProvisionRequest(t, spec))
 			require.Error(t, err)
 			assert.Contains(t, err.Error(), tt.wantError)
-			assert.Contains(t, err.Error(), "409")
+			assert.Contains(t, err.Error(), "412")
 			after := api.snapshot()
 			assert.Equal(t, before.Creates, after.Creates)
 			assert.Equal(t, before.Updates, after.Updates)

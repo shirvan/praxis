@@ -111,10 +111,10 @@ func (o *genericOperations) Create(ctx restate.ObjectContext, desired HostedZone
 
 func (o *genericOperations) Converge(ctx restate.ObjectContext, desired HostedZoneSpec, observed ObservedState, currentOutputs HostedZoneOutputs) (HostedZoneOutputs, error) {
 	if normalizeZoneName(desired.Name) != normalizeZoneName(observed.Name) {
-		return currentOutputs, restate.TerminalError(fmt.Errorf("hosted zone name is immutable: observed %q, requested %q; delete and reprovision", observed.Name, desired.Name), 409)
+		return currentOutputs, drivers.ReplacementRequired(fmt.Errorf("hosted zone name is immutable: observed %q, requested %q; delete and reprovision", observed.Name, desired.Name))
 	}
 	if desired.IsPrivate != observed.IsPrivate {
-		return currentOutputs, restate.TerminalError(fmt.Errorf("hosted zone isPrivate is immutable: observed %t, requested %t; delete and reprovision", observed.IsPrivate, desired.IsPrivate), 409)
+		return currentOutputs, drivers.ReplacementRequired(fmt.Errorf("hosted zone isPrivate is immutable: observed %t, requested %t; delete and reprovision", observed.IsPrivate, desired.IsPrivate))
 	}
 	api, err := o.apiForAccount(ctx, desired.Account)
 	if err != nil {

@@ -111,15 +111,15 @@ func (o *kernelOperations) Create(ctx restate.ObjectContext, desired KMSKeySpec)
 func (o *kernelOperations) ConvergeProvisionChange(_ restate.ObjectContext, previous, next KMSKeySpec, _ ObservedState, currentOutputs KMSKeyOutputs) (KMSKeyOutputs, error) {
 	switch {
 	case previous.Account != next.Account:
-		return currentOutputs, restate.TerminalError(fmt.Errorf("account is immutable; delete and reprovision to change it"), 409)
+		return currentOutputs, drivers.ReplacementRequired(fmt.Errorf("account is immutable; delete and reprovision to change it"))
 	case previous.Region != next.Region:
-		return currentOutputs, restate.TerminalError(fmt.Errorf("region is immutable; delete and reprovision to change it"), 409)
+		return currentOutputs, drivers.ReplacementRequired(fmt.Errorf("region is immutable; delete and reprovision to change it"))
 	case previous.Name != next.Name:
-		return currentOutputs, restate.TerminalError(fmt.Errorf("name is immutable; delete and reprovision to change it"), 409)
+		return currentOutputs, drivers.ReplacementRequired(fmt.Errorf("name is immutable; delete and reprovision to change it"))
 	case previous.KeyUsage != next.KeyUsage:
-		return currentOutputs, restate.TerminalError(fmt.Errorf("keyUsage is immutable; delete and reprovision to change it"), 409)
+		return currentOutputs, drivers.ReplacementRequired(fmt.Errorf("keyUsage is immutable; delete and reprovision to change it"))
 	case previous.KeySpec != next.KeySpec:
-		return currentOutputs, restate.TerminalError(fmt.Errorf("keySpec is immutable; delete and reprovision to change it"), 409)
+		return currentOutputs, drivers.ReplacementRequired(fmt.Errorf("keySpec is immutable; delete and reprovision to change it"))
 	default:
 		return currentOutputs, nil
 	}

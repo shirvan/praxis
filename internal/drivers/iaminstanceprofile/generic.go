@@ -173,10 +173,10 @@ func (o *kernelOperations) observeProfile(ctx restate.ObjectContext, api IAMInst
 
 func (o *kernelOperations) convergeProfile(ctx restate.ObjectContext, api IAMInstanceProfileAPI, desired IAMInstanceProfileSpec, observed ObservedState) error {
 	if desired.InstanceProfileName != observed.InstanceProfileName {
-		return restate.TerminalError(fmt.Errorf("instanceProfileName is immutable; delete and recreate the instance profile to change its name"), 409)
+		return drivers.ReplacementRequired(fmt.Errorf("instanceProfileName is immutable; delete and recreate the instance profile to change its name"))
 	}
 	if desired.Path != observed.Path {
-		return restate.TerminalError(fmt.Errorf("path is immutable; delete and recreate the instance profile to change the path"), 409)
+		return drivers.ReplacementRequired(fmt.Errorf("path is immutable; delete and recreate the instance profile to change the path"))
 	}
 
 	if desired.RoleName != observed.RoleName {

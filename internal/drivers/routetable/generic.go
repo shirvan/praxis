@@ -140,10 +140,10 @@ func (o *genericOperations) Create(ctx restate.ObjectContext, desired RouteTable
 
 func (o *genericOperations) Converge(ctx restate.ObjectContext, desired RouteTableSpec, observed ObservedState, currentOutputs RouteTableOutputs) (RouteTableOutputs, error) {
 	if desired.VpcId != observed.VpcId {
-		return currentOutputs, restate.TerminalError(fmt.Errorf(
+		return currentOutputs, drivers.ReplacementRequired(fmt.Errorf(
 			"vpcId is immutable; delete and reprovision the route table to move it from %s to %s",
 			observed.VpcId, desired.VpcId,
-		), 409)
+		))
 	}
 	if currentOwner := strings.TrimSpace(observed.Tags[routeTableManagedKeyTag]); currentOwner != "" && currentOwner != desired.ManagedKey {
 		return currentOutputs, restate.TerminalError(fmt.Errorf(

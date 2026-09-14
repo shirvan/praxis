@@ -117,19 +117,19 @@ func (o *kernelOperations) Create(ctx restate.ObjectContext, desired EC2Instance
 func (o *kernelOperations) ConvergeProvisionChange(_ restate.ObjectContext, previous, next EC2InstanceSpec, _ ObservedState, currentOutputs EC2InstanceOutputs) (EC2InstanceOutputs, error) {
 	switch {
 	case previous.Account != next.Account:
-		return currentOutputs, restate.TerminalError(fmt.Errorf("account is immutable; delete and reprovision to change it"), 409)
+		return currentOutputs, drivers.ReplacementRequired(fmt.Errorf("account is immutable; delete and reprovision to change it"))
 	case previous.Region != next.Region:
-		return currentOutputs, restate.TerminalError(fmt.Errorf("region is immutable; delete and reprovision to change it"), 409)
+		return currentOutputs, drivers.ReplacementRequired(fmt.Errorf("region is immutable; delete and reprovision to change it"))
 	case previous.ImageId != next.ImageId:
-		return currentOutputs, restate.TerminalError(fmt.Errorf("imageId is immutable; delete and reprovision to change it"), 409)
+		return currentOutputs, drivers.ReplacementRequired(fmt.Errorf("imageId is immutable; delete and reprovision to change it"))
 	case previous.SubnetId != next.SubnetId:
-		return currentOutputs, restate.TerminalError(fmt.Errorf("subnetId is immutable; delete and reprovision to change it"), 409)
+		return currentOutputs, drivers.ReplacementRequired(fmt.Errorf("subnetId is immutable; delete and reprovision to change it"))
 	case previous.KeyName != next.KeyName:
-		return currentOutputs, restate.TerminalError(fmt.Errorf("keyName is immutable; delete and reprovision to change it"), 409)
+		return currentOutputs, drivers.ReplacementRequired(fmt.Errorf("keyName is immutable; delete and reprovision to change it"))
 	case previous.UserData != next.UserData:
-		return currentOutputs, restate.TerminalError(fmt.Errorf("userData is immutable; delete and reprovision to change it"), 409)
+		return currentOutputs, drivers.ReplacementRequired(fmt.Errorf("userData is immutable; delete and reprovision to change it"))
 	case !reflect.DeepEqual(previous.RootVolume, next.RootVolume):
-		return currentOutputs, restate.TerminalError(fmt.Errorf("rootVolume is immutable; delete and reprovision to change it"), 409)
+		return currentOutputs, drivers.ReplacementRequired(fmt.Errorf("rootVolume is immutable; delete and reprovision to change it"))
 	default:
 		return currentOutputs, nil
 	}

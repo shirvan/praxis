@@ -123,10 +123,10 @@ func (o *genericOperations) Create(ctx restate.ObjectContext, desired RDSInstanc
 
 func (o *genericOperations) Converge(ctx restate.ObjectContext, desired RDSInstanceSpec, observed ObservedState, currentOutputs RDSInstanceOutputs) (RDSInstanceOutputs, error) {
 	if err := validateExisting(desired, observed); err != nil {
-		return currentOutputs, restate.TerminalError(err, 409)
+		return currentOutputs, drivers.ReplacementRequired(err)
 	}
 	if desired.AllocatedStorage > 0 && desired.AllocatedStorage < observed.AllocatedStorage {
-		return currentOutputs, restate.TerminalError(fmt.Errorf("allocatedStorage cannot shrink from %d to %d; delete and reprovision", observed.AllocatedStorage, desired.AllocatedStorage), 409)
+		return currentOutputs, drivers.ReplacementRequired(fmt.Errorf("allocatedStorage cannot shrink from %d to %d; delete and reprovision", observed.AllocatedStorage, desired.AllocatedStorage))
 	}
 	api, _, err := o.apiForAccount(ctx, desired.Account)
 	if err != nil {
@@ -156,7 +156,7 @@ func (o *genericOperations) Converge(ctx restate.ObjectContext, desired RDSInsta
 
 func (o *genericOperations) ConvergeProvisionChange(ctx restate.ObjectContext, previousDesired, nextDesired RDSInstanceSpec, observed ObservedState, currentOutputs RDSInstanceOutputs) (RDSInstanceOutputs, error) {
 	if err := validateExisting(nextDesired, observed); err != nil {
-		return currentOutputs, restate.TerminalError(err, 409)
+		return currentOutputs, drivers.ReplacementRequired(err)
 	}
 	if nextDesired.MasterUserPassword == "" || nextDesired.MasterUserPassword == previousDesired.MasterUserPassword {
 		return currentOutputs, nil

@@ -113,13 +113,13 @@ func (o *genericOperations) Create(ctx restate.ObjectContext, desired EventSourc
 }
 func (o *genericOperations) ConvergeProvisionChange(_ restate.ObjectContext, previous, next EventSourceMappingSpec, _ ObservedState, currentOutputs EventSourceMappingOutputs) (EventSourceMappingOutputs, error) {
 	if previous.EventSourceArn != "" && previous.EventSourceArn != next.EventSourceArn || startingPositionChanged(previous, next) {
-		return currentOutputs, restate.TerminalError(fmt.Errorf("startingPosition, startingPositionTimestamp, and eventSourceArn are immutable for event source mappings"), 409)
+		return currentOutputs, drivers.ReplacementRequired(fmt.Errorf("startingPosition, startingPositionTimestamp, and eventSourceArn are immutable for event source mappings"))
 	}
 	return currentOutputs, nil
 }
 func (o *genericOperations) Converge(ctx restate.ObjectContext, desired EventSourceMappingSpec, observed ObservedState, currentOutputs EventSourceMappingOutputs) (EventSourceMappingOutputs, error) {
 	if desired.EventSourceArn != observed.EventSourceArn {
-		return currentOutputs, restate.TerminalError(fmt.Errorf("eventSourceArn is immutable; delete and reprovision the event source mapping"), 409)
+		return currentOutputs, drivers.ReplacementRequired(fmt.Errorf("eventSourceArn is immutable; delete and reprovision the event source mapping"))
 	}
 	if !HasDrift(desired, observed) {
 		return currentOutputs, nil

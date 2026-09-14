@@ -126,13 +126,13 @@ func (o *genericOperations) Create(ctx restate.ObjectContext, desired LambdaFunc
 
 func (o *genericOperations) ConvergeProvisionChange(ctx restate.ObjectContext, previous, next LambdaFunctionSpec, observed ObservedState, currentOutputs LambdaFunctionOutputs) (LambdaFunctionOutputs, error) {
 	if previous.PackageType != "" && previous.PackageType != next.PackageType {
-		return currentOutputs, restate.TerminalError(fmt.Errorf("packageType is immutable; delete and recreate the function to change it"), 409)
+		return currentOutputs, drivers.ReplacementRequired(fmt.Errorf("packageType is immutable; delete and recreate the function to change it"))
 	}
 	if previous.FunctionName != "" && previous.FunctionName != next.FunctionName {
-		return currentOutputs, restate.TerminalError(fmt.Errorf("functionName is immutable; delete and recreate the function to change it"), 409)
+		return currentOutputs, drivers.ReplacementRequired(fmt.Errorf("functionName is immutable; delete and recreate the function to change it"))
 	}
 	if !slices.Equal(normalizeArchitectures(previous.Architectures), normalizeArchitectures(next.Architectures)) {
-		return currentOutputs, restate.TerminalError(fmt.Errorf("architectures are immutable; delete and recreate the function to change them"), 409)
+		return currentOutputs, drivers.ReplacementRequired(fmt.Errorf("architectures are immutable; delete and recreate the function to change them"))
 	}
 	if !codeSpecChanged(previous.Code, next.Code) {
 		return currentOutputs, nil
@@ -151,7 +151,7 @@ func (o *genericOperations) ConvergeProvisionChange(ctx restate.ObjectContext, p
 
 func (o *genericOperations) Converge(ctx restate.ObjectContext, desired LambdaFunctionSpec, observed ObservedState, currentOutputs LambdaFunctionOutputs) (LambdaFunctionOutputs, error) {
 	if desired.FunctionName != observed.FunctionName || (observed.PackageType != "" && desired.PackageType != observed.PackageType) || !slices.Equal(normalizeArchitectures(desired.Architectures), normalizeArchitectures(observed.Architectures)) {
-		return currentOutputs, restate.TerminalError(fmt.Errorf("lambda function has immutable changes; delete and reprovision it"), 409)
+		return currentOutputs, drivers.ReplacementRequired(fmt.Errorf("lambda function has immutable changes; delete and reprovision it"))
 	}
 	if owner := observed.Tags["praxis:managed-key"]; owner != "" && owner != desired.ManagedKey {
 		return currentOutputs, restate.TerminalError(fmt.Errorf("lambda function is owned by Praxis object %q", owner), 409)

@@ -99,11 +99,11 @@ func (o *kernelOperations) Create(ctx restate.ObjectContext, desired S3BucketSpe
 func (o *kernelOperations) ConvergeProvisionChange(_ restate.ObjectContext, previous, next S3BucketSpec, _ ObservedState, currentOutputs S3BucketOutputs) (S3BucketOutputs, error) {
 	switch {
 	case previous.Account != next.Account:
-		return currentOutputs, restate.TerminalError(fmt.Errorf("account is immutable; delete and reprovision to change it"), 409)
+		return currentOutputs, drivers.ReplacementRequired(fmt.Errorf("account is immutable; delete and reprovision to change it"))
 	case previous.Region != next.Region:
-		return currentOutputs, restate.TerminalError(fmt.Errorf("region is immutable; delete and reprovision to change it"), 409)
+		return currentOutputs, drivers.ReplacementRequired(fmt.Errorf("region is immutable; delete and reprovision to change it"))
 	case previous.BucketName != next.BucketName:
-		return currentOutputs, restate.TerminalError(fmt.Errorf("bucketName is immutable; delete and reprovision to change it"), 409)
+		return currentOutputs, drivers.ReplacementRequired(fmt.Errorf("bucketName is immutable; delete and reprovision to change it"))
 	default:
 		return currentOutputs, nil
 	}

@@ -94,10 +94,10 @@ func (o *genericOperations) Create(ctx restate.ObjectContext, desired HealthChec
 
 func (o *genericOperations) Converge(ctx restate.ObjectContext, desired HealthCheckSpec, observed ObservedState, currentOutputs HealthCheckOutputs) (HealthCheckOutputs, error) {
 	if desired.Type != observed.Type {
-		return currentOutputs, restate.TerminalError(fmt.Errorf("health check type is immutable: observed %q, requested %q; delete and reprovision", observed.Type, desired.Type), 409)
+		return currentOutputs, drivers.ReplacementRequired(fmt.Errorf("health check type is immutable: observed %q, requested %q; delete and reprovision", observed.Type, desired.Type))
 	}
 	if observed.RequestInterval != 0 && desired.RequestInterval != observed.RequestInterval {
-		return currentOutputs, restate.TerminalError(fmt.Errorf("health check requestInterval is immutable: observed %d, requested %d; delete and reprovision", observed.RequestInterval, desired.RequestInterval), 409)
+		return currentOutputs, drivers.ReplacementRequired(fmt.Errorf("health check requestInterval is immutable: observed %d, requested %d; delete and reprovision", observed.RequestInterval, desired.RequestInterval))
 	}
 	api, err := o.apiForAccount(ctx, desired.Account)
 	if err != nil {

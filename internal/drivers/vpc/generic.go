@@ -114,13 +114,13 @@ func (o *genericOperations) Create(ctx restate.ObjectContext, desired VPCSpec) (
 func (o *genericOperations) ConvergeProvisionChange(_ restate.ObjectContext, previous, next VPCSpec, _ ObservedState, currentOutputs VPCOutputs) (VPCOutputs, error) {
 	switch {
 	case previous.Account != next.Account:
-		return currentOutputs, restate.TerminalError(fmt.Errorf("account is immutable; delete and reprovision to change it"), 409)
+		return currentOutputs, drivers.ReplacementRequired(fmt.Errorf("account is immutable; delete and reprovision to change it"))
 	case previous.Region != next.Region:
-		return currentOutputs, restate.TerminalError(fmt.Errorf("region is immutable; delete and reprovision to change it"), 409)
+		return currentOutputs, drivers.ReplacementRequired(fmt.Errorf("region is immutable; delete and reprovision to change it"))
 	case previous.CidrBlock != next.CidrBlock:
-		return currentOutputs, restate.TerminalError(fmt.Errorf("cidrBlock is immutable; delete and reprovision to change it"), 409)
+		return currentOutputs, drivers.ReplacementRequired(fmt.Errorf("cidrBlock is immutable; delete and reprovision to change it"))
 	case previous.InstanceTenancy != next.InstanceTenancy:
-		return currentOutputs, restate.TerminalError(fmt.Errorf("instanceTenancy is immutable; delete and reprovision to change it"), 409)
+		return currentOutputs, drivers.ReplacementRequired(fmt.Errorf("instanceTenancy is immutable; delete and reprovision to change it"))
 	default:
 		return currentOutputs, nil
 	}

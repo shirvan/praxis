@@ -87,7 +87,7 @@ func (d *Driver[S, O, Obs]) correctionFailure(
 }
 
 func restoreDesiredOnProvisionConflict[S, O, Obs any](state *State[S, O, Obs], previousDesired S, previousReconcile types.ReconcileMode, previousIgnoreChanges []string, hasPreviousDesired bool, err error) {
-	if hasPreviousDesired && restate.IsTerminalError(err) && restate.ErrorCode(err) == 409 {
+	if hasPreviousDesired && restate.IsTerminalError(err) && (restate.ErrorCode(err) == 409 || drivers.IsReplacementRequired(err)) {
 		state.Desired = previousDesired
 		state.Reconcile = previousReconcile
 		state.IgnoreChanges = append([]string(nil), previousIgnoreChanges...)

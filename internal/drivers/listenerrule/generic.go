@@ -119,7 +119,7 @@ func (o *genericOperations) Create(ctx restate.ObjectContext, desired ListenerRu
 
 func (o *genericOperations) Converge(ctx restate.ObjectContext, desired ListenerRuleSpec, observed ObservedState, currentOutputs ListenerRuleOutputs) (ListenerRuleOutputs, error) {
 	if desired.ListenerArn != observed.ListenerArn {
-		return currentOutputs, restate.TerminalError(fmt.Errorf("listenerArn is immutable; delete and reprovision the listener rule"), 409)
+		return currentOutputs, drivers.ReplacementRequired(fmt.Errorf("listenerArn is immutable; delete and reprovision the listener rule"))
 	}
 	if owner := observed.Tags["praxis:managed-key"]; owner != "" && owner != desired.ManagedKey {
 		return currentOutputs, restate.TerminalError(fmt.Errorf("listener rule is owned by Praxis object %q", owner), 409)

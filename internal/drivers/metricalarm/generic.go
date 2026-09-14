@@ -95,10 +95,10 @@ func (o *genericOperations) Create(ctx restate.ObjectContext, desired MetricAlar
 
 func (o *genericOperations) Converge(ctx restate.ObjectContext, desired MetricAlarmSpec, observed ObservedState, currentOutputs MetricAlarmOutputs) (MetricAlarmOutputs, error) {
 	if observed.AlarmName != "" && desired.AlarmName != observed.AlarmName {
-		return currentOutputs, restate.TerminalError(fmt.Errorf(
+		return currentOutputs, drivers.ReplacementRequired(fmt.Errorf(
 			"alarmName is immutable for %s: current=%s desired=%s",
 			observed.AlarmArn, observed.AlarmName, desired.AlarmName,
-		), 409)
+		))
 	}
 	api, _, err := o.apiForAccount(ctx, desired.Account)
 	if err != nil {

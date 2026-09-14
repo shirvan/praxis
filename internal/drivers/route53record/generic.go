@@ -96,7 +96,7 @@ func (o *genericOperations) Create(ctx restate.ObjectContext, desired RecordSpec
 
 func (o *genericOperations) Converge(ctx restate.ObjectContext, desired RecordSpec, observed ObservedState, currentOutputs RecordOutputs) (RecordOutputs, error) {
 	if err := validateRecordIdentity(desired, observed); err != nil {
-		return currentOutputs, restate.TerminalError(err, 409)
+		return currentOutputs, drivers.ReplacementRequired(err)
 	}
 	api, err := o.apiForAccount(ctx, desired.Account)
 	if err != nil {

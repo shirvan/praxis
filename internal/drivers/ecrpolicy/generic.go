@@ -101,7 +101,7 @@ func (o *genericOperations) Create(ctx restate.ObjectContext, desired ECRLifecyc
 
 func (o *genericOperations) Converge(ctx restate.ObjectContext, desired ECRLifecyclePolicySpec, observed ObservedState, currentOutputs ECRLifecyclePolicyOutputs) (ECRLifecyclePolicyOutputs, error) {
 	if err := validateImmutableIdentity(desired, observed); err != nil {
-		return currentOutputs, restate.TerminalError(err, 409)
+		return currentOutputs, drivers.ReplacementRequired(err)
 	}
 	if normalizePolicy(desired.LifecyclePolicyText) == normalizePolicy(observed.LifecyclePolicyText) {
 		return currentOutputs, nil

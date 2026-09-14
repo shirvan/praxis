@@ -190,7 +190,7 @@ func TestGenericRDSInstanceImmutableOnlyChangeKeepsPriorAcceptedInputs(t *testin
 	changed.Engine = "postgres"
 	_, err = ingress.Object[types.ProvisionRequest, RDSInstanceOutputs](client, ServiceName, key, "Provision").Request(t.Context(), drivertest.ProvisionRequest(t, changed))
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "409")
+	assert.Contains(t, err.Error(), "412")
 	stored, err := ingress.Object[restate.Void, RDSInstanceSpec](client, ServiceName, key, "GetInputs").Request(t.Context(), restate.Void{})
 	require.NoError(t, err)
 	assert.Equal(t, accepted.Engine, stored.Engine)

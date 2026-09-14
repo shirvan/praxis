@@ -60,7 +60,7 @@ type ApplyRequest struct {
 	Replace []string `json:"replace,omitempty"`
 
 	// AllowReplace, when true, automatically replaces resources that fail
-	// with a 409 immutable-field conflict during provisioning. The
+	// with an explicit 412 replacement-required error during provisioning. The
 	// orchestrator will delete the existing resource and re-provision it.
 	// WARNING: this destroys and recreates the resource, which may cause
 	// downtime and data loss. Resources with lifecycle.preventDestroy are
@@ -483,7 +483,7 @@ type DeployRequest struct {
 	Replace []string `json:"replace,omitempty"`
 
 	// AllowReplace, when true, automatically replaces resources that fail
-	// with a 409 immutable-field conflict during provisioning.
+	// with an explicit 412 replacement-required error during provisioning.
 	// WARNING: this destroys and recreates the resource, which may cause
 	// downtime and data loss.
 	AllowReplace bool `json:"allowReplace,omitempty"`

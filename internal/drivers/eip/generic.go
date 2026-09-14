@@ -131,9 +131,9 @@ func (o *genericOperations) Create(ctx restate.ObjectContext, desired ElasticIPS
 func (o *genericOperations) ConvergeProvisionChange(_ restate.ObjectContext, previous, next ElasticIPSpec, _ ObservedState, currentOutputs ElasticIPOutputs) (ElasticIPOutputs, error) {
 	switch {
 	case previous.Account != next.Account:
-		return currentOutputs, restate.TerminalError(fmt.Errorf("account is immutable; delete and reprovision to change it"), 409)
+		return currentOutputs, drivers.ReplacementRequired(fmt.Errorf("account is immutable; delete and reprovision to change it"))
 	case previous.Region != next.Region:
-		return currentOutputs, restate.TerminalError(fmt.Errorf("region is immutable; delete and reprovision to change it"), 409)
+		return currentOutputs, drivers.ReplacementRequired(fmt.Errorf("region is immutable; delete and reprovision to change it"))
 	default:
 		return currentOutputs, nil
 	}

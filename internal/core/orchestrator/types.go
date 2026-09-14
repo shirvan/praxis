@@ -141,8 +141,8 @@ type DeploymentPlan struct {
 	ForceReplace []string `json:"forceReplace,omitempty"`
 
 	// AllowReplace, when true, instructs the workflow to automatically
-	// replace any resource whose driver returns a 409 immutable-field
-	// conflict. The resource is deleted and then re-provisioned.
+	// replace any resource whose driver returns an explicit 412
+	// replacement-required error. The resource is deleted and then re-provisioned.
 	// Resources with lifecycle.preventDestroy are still protected.
 	AllowReplace bool `json:"allowReplace,omitempty"`
 

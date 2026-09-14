@@ -190,7 +190,7 @@ func TestGenericAuroraClusterImmutableOnlyChangeKeepsPriorAcceptedInputs(t *test
 	changed.Engine = "aurora-postgresql"
 	_, err = ingress.Object[types.ProvisionRequest, AuroraClusterOutputs](client, ServiceName, key, "Provision").Request(t.Context(), drivertest.ProvisionRequest(t, changed))
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "409")
+	assert.Contains(t, err.Error(), "412")
 	stored, err := ingress.Object[restate.Void, AuroraClusterSpec](client, ServiceName, key, "GetInputs").Request(t.Context(), restate.Void{})
 	require.NoError(t, err)
 	assert.Equal(t, accepted.Engine, stored.Engine)

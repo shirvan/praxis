@@ -109,19 +109,19 @@ func (o *genericTableOperations) Create(ctx restate.ObjectContext, desired Dynam
 func (o *genericTableOperations) ConvergeProvisionChange(_ restate.ObjectContext, previous, next DynamoDBTableSpec, _ ObservedState, currentOutputs DynamoDBTableOutputs) (DynamoDBTableOutputs, error) {
 	switch {
 	case previous.Account != next.Account:
-		return currentOutputs, restate.TerminalError(fmt.Errorf("account is immutable; delete and reprovision to change it"), 409)
+		return currentOutputs, drivers.ReplacementRequired(fmt.Errorf("account is immutable; delete and reprovision to change it"))
 	case previous.Region != next.Region:
-		return currentOutputs, restate.TerminalError(fmt.Errorf("region is immutable; delete and reprovision to change it"), 409)
+		return currentOutputs, drivers.ReplacementRequired(fmt.Errorf("region is immutable; delete and reprovision to change it"))
 	case previous.Name != next.Name:
-		return currentOutputs, restate.TerminalError(fmt.Errorf("name is immutable; delete and reprovision to change it"), 409)
+		return currentOutputs, drivers.ReplacementRequired(fmt.Errorf("name is immutable; delete and reprovision to change it"))
 	case previous.HashKey != next.HashKey:
-		return currentOutputs, restate.TerminalError(fmt.Errorf("hashKey is immutable; delete and reprovision to change it"), 409)
+		return currentOutputs, drivers.ReplacementRequired(fmt.Errorf("hashKey is immutable; delete and reprovision to change it"))
 	case previous.HashKeyType != next.HashKeyType:
-		return currentOutputs, restate.TerminalError(fmt.Errorf("hashKeyType is immutable; delete and reprovision to change it"), 409)
+		return currentOutputs, drivers.ReplacementRequired(fmt.Errorf("hashKeyType is immutable; delete and reprovision to change it"))
 	case previous.RangeKey != next.RangeKey:
-		return currentOutputs, restate.TerminalError(fmt.Errorf("rangeKey is immutable; delete and reprovision to change it"), 409)
+		return currentOutputs, drivers.ReplacementRequired(fmt.Errorf("rangeKey is immutable; delete and reprovision to change it"))
 	case previous.RangeKeyType != next.RangeKeyType:
-		return currentOutputs, restate.TerminalError(fmt.Errorf("rangeKeyType is immutable; delete and reprovision to change it"), 409)
+		return currentOutputs, drivers.ReplacementRequired(fmt.Errorf("rangeKeyType is immutable; delete and reprovision to change it"))
 	default:
 		return currentOutputs, nil
 	}

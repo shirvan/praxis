@@ -103,7 +103,7 @@ func (o *genericOperations) Create(ctx restate.ObjectContext, desired NetworkACL
 
 func (o *genericOperations) Converge(ctx restate.ObjectContext, desired NetworkACLSpec, observed ObservedState, currentOutputs NetworkACLOutputs) (NetworkACLOutputs, error) {
 	if desired.VpcId != observed.VpcId {
-		return currentOutputs, restate.TerminalError(fmt.Errorf("network ACL vpcId is immutable: observed %q, requested %q; delete and reprovision", observed.VpcId, desired.VpcId), 409)
+		return currentOutputs, drivers.ReplacementRequired(fmt.Errorf("network ACL vpcId is immutable: observed %q, requested %q; delete and reprovision", observed.VpcId, desired.VpcId))
 	}
 	api, _, err := o.apiForAccount(ctx, desired.Account)
 	if err != nil {

@@ -99,16 +99,16 @@ func (o *genericOperations) Create(ctx restate.ObjectContext, desired ECRReposit
 
 func (o *genericOperations) Converge(ctx restate.ObjectContext, desired ECRRepositorySpec, observed ObservedState, currentOutputs ECRRepositoryOutputs) (ECRRepositoryOutputs, error) {
 	if observed.RepositoryName != "" && desired.RepositoryName != observed.RepositoryName {
-		return currentOutputs, restate.TerminalError(fmt.Errorf(
+		return currentOutputs, drivers.ReplacementRequired(fmt.Errorf(
 			"repositoryName is immutable for %s: current=%s desired=%s",
 			observed.RepositoryArn, observed.RepositoryName, desired.RepositoryName,
-		), 409)
+		))
 	}
 	if !encryptionEqual(desired.EncryptionConfiguration, observed.EncryptionConfiguration) {
-		return currentOutputs, restate.TerminalError(fmt.Errorf(
+		return currentOutputs, drivers.ReplacementRequired(fmt.Errorf(
 			"encryptionConfiguration is immutable for %s; delete and recreate the repository to change it",
 			observed.RepositoryArn,
-		), 409)
+		))
 	}
 	api, _, err := o.apiForAccount(ctx, desired.Account)
 	if err != nil {

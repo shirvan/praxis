@@ -124,7 +124,7 @@ func (o *genericOperations) Create(ctx restate.ObjectContext, desired DBParamete
 
 func (o *genericOperations) Converge(ctx restate.ObjectContext, desired DBParameterGroupSpec, observed ObservedState, currentOutputs DBParameterGroupOutputs) (DBParameterGroupOutputs, error) {
 	if err := validateImmutableIdentity(desired, observed); err != nil {
-		return currentOutputs, restate.TerminalError(err, 409)
+		return currentOutputs, drivers.ReplacementRequired(err)
 	}
 	if observed.ManagedKey != "" && observed.ManagedKey != desired.ManagedKey {
 		return currentOutputs, restate.TerminalError(fmt.Errorf(

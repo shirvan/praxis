@@ -139,7 +139,7 @@ func (o *genericOperations) Create(ctx restate.ObjectContext, desired SQSQueueSp
 
 func (o *genericOperations) Converge(ctx restate.ObjectContext, desired SQSQueueSpec, observed ObservedState, currentOutputs SQSQueueOutputs) (SQSQueueOutputs, error) {
 	if err := validateImmutableIdentity(desired, observed); err != nil {
-		return currentOutputs, restate.TerminalError(err, 409)
+		return currentOutputs, drivers.ReplacementRequired(err)
 	}
 	api, _, err := o.apiForAccount(ctx, desired.Account)
 	if err != nil {

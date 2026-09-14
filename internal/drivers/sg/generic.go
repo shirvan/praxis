@@ -138,7 +138,7 @@ func (o *kernelOperations) Create(ctx restate.ObjectContext, desired SecurityGro
 
 func (o *kernelOperations) Converge(ctx restate.ObjectContext, desired SecurityGroupSpec, observed ObservedState, currentOutputs SecurityGroupOutputs) (SecurityGroupOutputs, error) {
 	if err := immutableIdentityError(desired, observed); err != nil {
-		return currentOutputs, restate.TerminalError(err, 409)
+		return currentOutputs, drivers.ReplacementRequired(err)
 	}
 	api, _, err := o.apiForAccount(ctx, desired.Account)
 	if err != nil {

@@ -107,7 +107,7 @@ func (o *kernelOperations) Create(ctx restate.ObjectContext, desired SSMParamete
 
 func (o *kernelOperations) Converge(ctx restate.ObjectContext, desired SSMParameterSpec, observed ObservedState, currentOutputs SSMParameterOutputs) (SSMParameterOutputs, error) {
 	if desired.ParameterName != observed.ParameterName {
-		return currentOutputs, restate.TerminalError(fmt.Errorf("parameterName is immutable; delete and recreate the parameter to change its name"), 409)
+		return currentOutputs, drivers.ReplacementRequired(fmt.Errorf("parameterName is immutable; delete and recreate the parameter to change its name"))
 	}
 	api, _, err := o.apiForAccount(ctx, desired.Account)
 	if err != nil {

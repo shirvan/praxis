@@ -289,7 +289,7 @@ func TestGenericVPCPeeringProvisionChangeRejectsEveryImmutableField(t *testing.T
 			mutate(&next)
 			_, err := (&genericOperations{}).ConvergeProvisionChange(nil, previous, next, ObservedState{}, VPCPeeringOutputs{})
 			require.Error(t, err)
-			assert.EqualValues(t, 409, restate.ErrorCode(err))
+			assert.EqualValues(t, 412, restate.ErrorCode(err))
 		})
 	}
 }

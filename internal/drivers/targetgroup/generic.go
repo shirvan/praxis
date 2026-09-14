@@ -102,7 +102,7 @@ func (o *genericOperations) Create(ctx restate.ObjectContext, d TargetGroupSpec)
 }
 func (o *genericOperations) Converge(ctx restate.ObjectContext, d TargetGroupSpec, obs ObservedState, currentOutputs TargetGroupOutputs) (TargetGroupOutputs, error) {
 	if d.Name != obs.Name || hasImmutableChange(d, obs) {
-		return currentOutputs, restate.TerminalError(fmt.Errorf("target group %q has immutable changes; delete and reprovision it", obs.Name), 409)
+		return currentOutputs, drivers.ReplacementRequired(fmt.Errorf("target group %q has immutable changes; delete and reprovision it", obs.Name))
 	}
 	if owner := obs.Tags["praxis:managed-key"]; owner != "" && owner != d.ManagedKey {
 		return currentOutputs, restate.TerminalError(fmt.Errorf("target group %s is owned by Praxis object %q", obs.TargetGroupArn, owner), 409)

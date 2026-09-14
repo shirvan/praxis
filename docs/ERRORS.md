@@ -418,7 +418,9 @@ Error: instance name "web-1" in this region is already managed by Praxis (instan
 Error: deployment "prod" is already deleted
 ```
 
-When a driver returns 409 due to an immutable field change, `--allow-replace` causes the orchestrator to automatically delete and re-provision the resource. Without `--allow-replace`, the 409 is surfaced as a terminal error and the plan suggests using `--replace <resource>` or `--allow-replace`.
+**412 — Replacement required:**
+
+Drivers return 412 only for explicit immutable or create-only changes that require destroy-and-recreate. With `--allow-replace`, the orchestrator automatically deletes and re-provisions that resource. Ordinary 409 conflicts, including ownership conflicts, never authorize automatic deletion.
 
 **503 — Capacity / quota:**
 

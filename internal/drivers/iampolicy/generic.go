@@ -102,13 +102,13 @@ func (o *kernelOperations) Converge(ctx restate.ObjectContext, desired IAMPolicy
 		return currentOutputs, drivers.ClassifyCredentialError(err)
 	}
 	if desired.PolicyName != observed.PolicyName {
-		return currentOutputs, restate.TerminalError(fmt.Errorf("policyName is immutable; delete and recreate the policy to change it"), 409)
+		return currentOutputs, drivers.ReplacementRequired(fmt.Errorf("policyName is immutable; delete and recreate the policy to change it"))
 	}
 	if desired.Path != observed.Path {
-		return currentOutputs, restate.TerminalError(fmt.Errorf("path is immutable; delete and recreate the policy to change it"), 409)
+		return currentOutputs, drivers.ReplacementRequired(fmt.Errorf("path is immutable; delete and recreate the policy to change it"))
 	}
 	if desired.Description != observed.Description {
-		return currentOutputs, restate.TerminalError(fmt.Errorf("description is immutable; delete and recreate the policy to change it"), 409)
+		return currentOutputs, drivers.ReplacementRequired(fmt.Errorf("description is immutable; delete and recreate the policy to change it"))
 	}
 	if !policyDocumentsEqual(desired.PolicyDocument, observed.PolicyDocument) {
 		if err := o.rotateDefaultVersion(ctx, api, observed.Arn, desired.PolicyDocument); err != nil {

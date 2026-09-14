@@ -131,17 +131,17 @@ func (o *genericOperations) Create(ctx restate.ObjectContext, desired EKSCluster
 func (o *genericOperations) ConvergeProvisionChange(_ restate.ObjectContext, previous, next EKSClusterSpec, _ ObservedState, currentOutputs EKSClusterOutputs) (EKSClusterOutputs, error) {
 	switch {
 	case previous.Account != next.Account:
-		return currentOutputs, restate.TerminalError(fmt.Errorf("account is immutable; delete and reprovision to change it"), 409)
+		return currentOutputs, drivers.ReplacementRequired(fmt.Errorf("account is immutable; delete and reprovision to change it"))
 	case previous.Region != next.Region:
-		return currentOutputs, restate.TerminalError(fmt.Errorf("region is immutable; delete and reprovision to change it"), 409)
+		return currentOutputs, drivers.ReplacementRequired(fmt.Errorf("region is immutable; delete and reprovision to change it"))
 	case previous.Name != next.Name:
-		return currentOutputs, restate.TerminalError(fmt.Errorf("name is immutable; delete and reprovision to change it"), 409)
+		return currentOutputs, drivers.ReplacementRequired(fmt.Errorf("name is immutable; delete and reprovision to change it"))
 	case previous.RoleArn != next.RoleArn:
-		return currentOutputs, restate.TerminalError(fmt.Errorf("roleArn is immutable; delete and reprovision to change it"), 409)
+		return currentOutputs, drivers.ReplacementRequired(fmt.Errorf("roleArn is immutable; delete and reprovision to change it"))
 	case !stringSetEqual(previous.SubnetIds, next.SubnetIds):
-		return currentOutputs, restate.TerminalError(fmt.Errorf("subnetIds are immutable; delete and reprovision to change them"), 409)
+		return currentOutputs, drivers.ReplacementRequired(fmt.Errorf("subnetIds are immutable; delete and reprovision to change them"))
 	case !stringSetEqual(previous.SecurityGroupIds, next.SecurityGroupIds):
-		return currentOutputs, restate.TerminalError(fmt.Errorf("securityGroupIds are immutable; delete and reprovision to change them"), 409)
+		return currentOutputs, drivers.ReplacementRequired(fmt.Errorf("securityGroupIds are immutable; delete and reprovision to change them"))
 	default:
 		return currentOutputs, nil
 	}
@@ -149,7 +149,7 @@ func (o *genericOperations) ConvergeProvisionChange(_ restate.ObjectContext, pre
 
 func (o *genericOperations) Converge(ctx restate.ObjectContext, desired EKSClusterSpec, observed ObservedState, currentOutputs EKSClusterOutputs) (EKSClusterOutputs, error) {
 	if err := validateEKSImmutableIdentity(desired, observed); err != nil {
-		return currentOutputs, restate.TerminalError(err, 409)
+		return currentOutputs, drivers.ReplacementRequired(err)
 	}
 	api, _, err := o.apiForAccount(ctx, desired.Account)
 	if err != nil {

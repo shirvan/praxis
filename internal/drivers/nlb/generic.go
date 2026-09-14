@@ -126,7 +126,7 @@ func (o *genericOperations) Create(ctx restate.ObjectContext, desired NLBSpec) (
 
 func (o *genericOperations) Converge(ctx restate.ObjectContext, desired NLBSpec, observed ObservedState, currentOutputs NLBOutputs) (NLBOutputs, error) {
 	if hasImmutableChange(desired, observed) {
-		return currentOutputs, restate.TerminalError(fmt.Errorf("NLB %q has immutable changes (name or scheme); delete and reprovision it", observed.Name), 409)
+		return currentOutputs, drivers.ReplacementRequired(fmt.Errorf("NLB %q has immutable changes (name or scheme); delete and reprovision it", observed.Name))
 	}
 	api, _, err := o.apiForAccount(ctx, desired.Account)
 	if err != nil {

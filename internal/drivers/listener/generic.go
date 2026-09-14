@@ -88,7 +88,7 @@ func (o *genericOperations) Create(ctx restate.ObjectContext, d ListenerSpec) (k
 }
 func (o *genericOperations) Converge(ctx restate.ObjectContext, d ListenerSpec, obs ObservedState, currentOutputs ListenerOutputs) (ListenerOutputs, error) {
 	if d.LoadBalancerArn != obs.LoadBalancerArn {
-		return currentOutputs, restate.TerminalError(fmt.Errorf("loadBalancerArn is immutable; delete and reprovision the listener"), 409)
+		return currentOutputs, drivers.ReplacementRequired(fmt.Errorf("loadBalancerArn is immutable; delete and reprovision the listener"))
 	}
 	if owner := obs.Tags["praxis:managed-key"]; owner != "" && owner != d.ManagedKey {
 		return currentOutputs, restate.TerminalError(fmt.Errorf("listener is owned by Praxis object %q", owner), 409)

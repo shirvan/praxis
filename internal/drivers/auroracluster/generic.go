@@ -116,7 +116,7 @@ func (o *genericOperations) Create(ctx restate.ObjectContext, desired AuroraClus
 }
 func (o *genericOperations) Converge(ctx restate.ObjectContext, desired AuroraClusterSpec, observed ObservedState, currentOutputs AuroraClusterOutputs) (AuroraClusterOutputs, error) {
 	if err := validateExisting(desired, observed); err != nil {
-		return currentOutputs, restate.TerminalError(err, 409)
+		return currentOutputs, drivers.ReplacementRequired(err)
 	}
 	api, _, err := o.apiForAccount(ctx, desired.Account)
 	if err != nil {
@@ -145,7 +145,7 @@ func (o *genericOperations) Converge(ctx restate.ObjectContext, desired AuroraCl
 }
 func (o *genericOperations) ConvergeProvisionChange(ctx restate.ObjectContext, previousDesired, nextDesired AuroraClusterSpec, observed ObservedState, currentOutputs AuroraClusterOutputs) (AuroraClusterOutputs, error) {
 	if err := validateExisting(nextDesired, observed); err != nil {
-		return currentOutputs, restate.TerminalError(err, 409)
+		return currentOutputs, drivers.ReplacementRequired(err)
 	}
 	if nextDesired.MasterUserPassword == "" || nextDesired.MasterUserPassword == previousDesired.MasterUserPassword {
 		return currentOutputs, nil

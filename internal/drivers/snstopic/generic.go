@@ -98,16 +98,16 @@ func (o *genericOperations) Create(ctx restate.ObjectContext, desired SNSTopicSp
 
 func (o *genericOperations) Converge(ctx restate.ObjectContext, desired SNSTopicSpec, observed ObservedState, currentOutputs SNSTopicOutputs) (SNSTopicOutputs, error) {
 	if observed.TopicName != "" && desired.TopicName != observed.TopicName {
-		return currentOutputs, restate.TerminalError(fmt.Errorf(
+		return currentOutputs, drivers.ReplacementRequired(fmt.Errorf(
 			"topicName is immutable for %s: current=%s desired=%s",
 			observed.TopicArn, observed.TopicName, desired.TopicName,
-		), 409)
+		))
 	}
 	if desired.FifoTopic != observed.FifoTopic {
-		return currentOutputs, restate.TerminalError(fmt.Errorf(
+		return currentOutputs, drivers.ReplacementRequired(fmt.Errorf(
 			"fifoTopic is immutable for %s: current=%t desired=%t",
 			observed.TopicArn, observed.FifoTopic, desired.FifoTopic,
-		), 409)
+		))
 	}
 
 	api, _, err := o.apiForAccount(ctx, desired.Account)

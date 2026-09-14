@@ -93,10 +93,10 @@ func (o *genericOperations) Create(ctx restate.ObjectContext, desired LogGroupSp
 
 func (o *genericOperations) Converge(ctx restate.ObjectContext, desired LogGroupSpec, observed ObservedState, currentOutputs LogGroupOutputs) (LogGroupOutputs, error) {
 	if desired.LogGroupClass != "" && observed.LogGroupClass != "" && desired.LogGroupClass != observed.LogGroupClass {
-		return currentOutputs, restate.TerminalError(fmt.Errorf(
+		return currentOutputs, drivers.ReplacementRequired(fmt.Errorf(
 			"logGroupClass is immutable for %s: current=%s desired=%s",
 			desired.LogGroupName, observed.LogGroupClass, desired.LogGroupClass,
-		), 409)
+		))
 	}
 	api, _, err := o.apiForAccount(ctx, desired.Account)
 	if err != nil {

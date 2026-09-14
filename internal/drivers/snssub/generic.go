@@ -105,7 +105,7 @@ func (o *genericOperations) Create(ctx restate.ObjectContext, desired SNSSubscri
 
 func (o *genericOperations) Converge(ctx restate.ObjectContext, desired SNSSubscriptionSpec, observed ObservedState, currentOutputs SNSSubscriptionOutputs) (SNSSubscriptionOutputs, error) {
 	if err := validateImmutableIdentity(desired, observed); err != nil {
-		return currentOutputs, restate.TerminalError(err, 409)
+		return currentOutputs, drivers.ReplacementRequired(err)
 	}
 	if observed.PendingConfirmation {
 		return currentOutputs, nil

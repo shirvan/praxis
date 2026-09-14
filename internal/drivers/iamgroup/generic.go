@@ -98,9 +98,9 @@ func (o *kernelOperations) Create(ctx restate.ObjectContext, desired IAMGroupSpe
 func (o *kernelOperations) ConvergeProvisionChange(_ restate.ObjectContext, previous, next IAMGroupSpec, _ ObservedState, currentOutputs IAMGroupOutputs) (IAMGroupOutputs, error) {
 	switch {
 	case previous.Account != next.Account:
-		return currentOutputs, restate.TerminalError(fmt.Errorf("account is immutable; delete and reprovision to change it"), 409)
+		return currentOutputs, drivers.ReplacementRequired(fmt.Errorf("account is immutable; delete and reprovision to change it"))
 	case previous.GroupName != next.GroupName:
-		return currentOutputs, restate.TerminalError(fmt.Errorf("groupName is immutable; delete and reprovision to change it"), 409)
+		return currentOutputs, drivers.ReplacementRequired(fmt.Errorf("groupName is immutable; delete and reprovision to change it"))
 	default:
 		return currentOutputs, nil
 	}

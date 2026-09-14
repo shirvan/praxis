@@ -118,10 +118,10 @@ func (o *genericOperations) Create(ctx restate.ObjectContext, desired DBSubnetGr
 
 func (o *genericOperations) Converge(ctx restate.ObjectContext, desired DBSubnetGroupSpec, observed ObservedState, currentOutputs DBSubnetGroupOutputs) (DBSubnetGroupOutputs, error) {
 	if desired.GroupName != observed.GroupName {
-		return currentOutputs, restate.TerminalError(fmt.Errorf(
+		return currentOutputs, drivers.ReplacementRequired(fmt.Errorf(
 			"groupName is immutable: observed %q, requested %q; delete and reprovision",
 			observed.GroupName, desired.GroupName,
-		), 409)
+		))
 	}
 	if observed.ManagedKey != "" && observed.ManagedKey != desired.ManagedKey {
 		return currentOutputs, restate.TerminalError(fmt.Errorf(

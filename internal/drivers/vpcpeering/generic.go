@@ -133,17 +133,17 @@ func (o *genericOperations) Create(ctx restate.ObjectContext, desired VPCPeering
 func (o *genericOperations) ConvergeProvisionChange(_ restate.ObjectContext, previous, next VPCPeeringSpec, _ ObservedState, currentOutputs VPCPeeringOutputs) (VPCPeeringOutputs, error) {
 	switch {
 	case previous.Account != next.Account:
-		return currentOutputs, restate.TerminalError(fmt.Errorf("account is immutable; delete and reprovision to change it"), 409)
+		return currentOutputs, drivers.ReplacementRequired(fmt.Errorf("account is immutable; delete and reprovision to change it"))
 	case previous.Region != next.Region:
-		return currentOutputs, restate.TerminalError(fmt.Errorf("region is immutable; delete and reprovision to change it"), 409)
+		return currentOutputs, drivers.ReplacementRequired(fmt.Errorf("region is immutable; delete and reprovision to change it"))
 	case previous.RequesterVpcId != next.RequesterVpcId:
-		return currentOutputs, restate.TerminalError(fmt.Errorf("requesterVpcId is immutable; delete and reprovision to change it"), 409)
+		return currentOutputs, drivers.ReplacementRequired(fmt.Errorf("requesterVpcId is immutable; delete and reprovision to change it"))
 	case previous.AccepterVpcId != next.AccepterVpcId:
-		return currentOutputs, restate.TerminalError(fmt.Errorf("accepterVpcId is immutable; delete and reprovision to change it"), 409)
+		return currentOutputs, drivers.ReplacementRequired(fmt.Errorf("accepterVpcId is immutable; delete and reprovision to change it"))
 	case previous.PeerOwnerId != next.PeerOwnerId:
-		return currentOutputs, restate.TerminalError(fmt.Errorf("peerOwnerId is immutable; delete and reprovision to change it"), 409)
+		return currentOutputs, drivers.ReplacementRequired(fmt.Errorf("peerOwnerId is immutable; delete and reprovision to change it"))
 	case previous.PeerRegion != next.PeerRegion:
-		return currentOutputs, restate.TerminalError(fmt.Errorf("peerRegion is immutable; delete and reprovision to change it"), 409)
+		return currentOutputs, drivers.ReplacementRequired(fmt.Errorf("peerRegion is immutable; delete and reprovision to change it"))
 	default:
 		return currentOutputs, nil
 	}
@@ -151,7 +151,7 @@ func (o *genericOperations) ConvergeProvisionChange(_ restate.ObjectContext, pre
 
 func (o *genericOperations) Converge(ctx restate.ObjectContext, desired VPCPeeringSpec, observed ObservedState, currentOutputs VPCPeeringOutputs) (VPCPeeringOutputs, error) {
 	if err := validateVPCPeeringImmutableIdentity(desired, observed); err != nil {
-		return currentOutputs, restate.TerminalError(err, 409)
+		return currentOutputs, drivers.ReplacementRequired(err)
 	}
 	api, _, err := o.apiForAccount(ctx, desired.Account)
 	if err != nil {

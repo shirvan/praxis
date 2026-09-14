@@ -15,6 +15,7 @@ import (
 
 	"github.com/shirvan/praxis/internal/core/dag"
 	"github.com/shirvan/praxis/internal/core/provider"
+	"github.com/shirvan/praxis/internal/drivers"
 	"github.com/shirvan/praxis/pkg/types"
 )
 
@@ -606,10 +607,12 @@ func (w *DeploymentWorkflow) Run(ctx restate.WorkflowContext, plan DeploymentPla
 				err = fmt.Errorf("retry limit exceeded after %d attempt(s): %w", exec.retryCount(resourceName), err)
 			}
 
-			// Auto-replace: if the driver returned a 409 immutable-field
-			// conflict and the plan has AllowReplace enabled, delete the
+			// Auto-replace: only an explicit replacement-required terminal
+			// result authorizes deletion when the plan has AllowReplace enabled.
+			// Ordinary conflicts, including ownership conflicts, must fail.
+			// The workflow will delete the
 			// resource and re-provision it instead of failing outright.
-			if plan.AllowReplace && restate.ErrorCode(err) == 409 {
+			if shouldAutoReplace(plan, err) {
 				// Respect lifecycle.preventDestroy even in auto-replace.
 				if resource.Lifecycle != nil && resource.Lifecycle.PreventDestroy {
 					if recErr := w.recordApplyFailure(ctx, plan.Key, plan.Workspace, state.Generation, exec, schedule, resourceName, resource.Kind,
@@ -894,6 +897,10 @@ func (w *DeploymentWorkflow) Run(ctx restate.WorkflowContext, plan DeploymentPla
 	}
 
 	return exec.result(plan.Key, finalStatus, finalError), nil
+}
+
+func shouldAutoReplace(plan DeploymentPlan, err error) bool {
+	return plan.AllowReplace && drivers.IsReplacementRequired(err)
 }
 
 // cleanupPendingRemovals completes the provider action recorded by

@@ -114,16 +114,16 @@ func (o *genericOperations) Create(ctx restate.ObjectContext, desired LambdaPerm
 
 func (o *genericOperations) Converge(ctx restate.ObjectContext, desired LambdaPermissionSpec, observed ObservedState, currentOutputs LambdaPermissionOutputs) (LambdaPermissionOutputs, error) {
 	if desired.FunctionName != observed.FunctionName {
-		return currentOutputs, restate.TerminalError(fmt.Errorf(
+		return currentOutputs, drivers.ReplacementRequired(fmt.Errorf(
 			"functionName is immutable; delete and reprovision the Lambda permission to move it from %s to %s",
 			observed.FunctionName, desired.FunctionName,
-		), 409)
+		))
 	}
 	if desired.StatementId != observed.StatementId {
-		return currentOutputs, restate.TerminalError(fmt.Errorf(
+		return currentOutputs, drivers.ReplacementRequired(fmt.Errorf(
 			"statementId is immutable; delete and reprovision the Lambda permission to change it from %s to %s",
 			observed.StatementId, desired.StatementId,
-		), 409)
+		))
 	}
 	if observed.recoveredByIdentity {
 		return currentOutputs, restate.TerminalError(fmt.Errorf(

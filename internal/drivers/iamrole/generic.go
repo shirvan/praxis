@@ -98,11 +98,11 @@ func (o *kernelOperations) Create(ctx restate.ObjectContext, desired IAMRoleSpec
 func (o *kernelOperations) ConvergeProvisionChange(_ restate.ObjectContext, previous, next IAMRoleSpec, _ ObservedState, currentOutputs IAMRoleOutputs) (IAMRoleOutputs, error) {
 	switch {
 	case previous.Account != next.Account:
-		return currentOutputs, restate.TerminalError(fmt.Errorf("account is immutable; delete and reprovision to change it"), 409)
+		return currentOutputs, drivers.ReplacementRequired(fmt.Errorf("account is immutable; delete and reprovision to change it"))
 	case previous.RoleName != next.RoleName:
-		return currentOutputs, restate.TerminalError(fmt.Errorf("roleName is immutable; delete and reprovision to change it"), 409)
+		return currentOutputs, drivers.ReplacementRequired(fmt.Errorf("roleName is immutable; delete and reprovision to change it"))
 	case previous.Path != next.Path:
-		return currentOutputs, restate.TerminalError(fmt.Errorf("path is immutable; delete and reprovision to change it"), 409)
+		return currentOutputs, drivers.ReplacementRequired(fmt.Errorf("path is immutable; delete and reprovision to change it"))
 	default:
 		return currentOutputs, nil
 	}
@@ -201,7 +201,7 @@ func (o *kernelOperations) observeRole(ctx restate.ObjectContext, api IAMRoleAPI
 
 func (o *kernelOperations) convergeRole(ctx restate.ObjectContext, api IAMRoleAPI, desired IAMRoleSpec, observed ObservedState) error {
 	if desired.Path != "" && observed.Path != "" && desired.Path != observed.Path {
-		return restate.TerminalError(fmt.Errorf("path is immutable; delete and recreate the role to change the path"), 409)
+		return drivers.ReplacementRequired(fmt.Errorf("path is immutable; delete and recreate the role to change the path"))
 	}
 	if !policyDocumentsEqual(desired.AssumeRolePolicyDocument, observed.AssumeRolePolicyDocument) {
 		if _, err := drivers.RunAWS(ctx, func(rc restate.RunContext) (restate.Void, error) {

@@ -512,6 +512,24 @@ func TestProvisionConvergeConflictRetainsLastAcceptedDesired(t *testing.T) {
 	assert.Equal(t, types.StatusError, status(t, client, key).Status)
 }
 
+func TestProvisionReplacementRequiredRetainsLastAcceptedDesired(t *testing.T) {
+	ops := &fakeOperations{}
+	client := setupKernelDriver(t, ops)
+	key := "replacement-required-change"
+	accepted := testSpec{Name: "resource", Value: "accepted"}
+
+	_, err := provision(t, client, key, accepted)
+	require.NoError(t, err)
+	ops.failConverge(drivers.ReplacementRequired(errors.New("provider identity is immutable")))
+
+	_, err = provision(t, client, key, testSpec{Name: "resource", Value: "replacement"})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "412")
+	stored, getErr := ingress.Object[restate.Void, testSpec](client, "KernelTestResource", key, "GetInputs").Request(t.Context(), restate.Void{})
+	require.NoError(t, getErr)
+	assert.Equal(t, accepted, stored, "a replacement-required Provision failure must retain the last accepted desired contract")
+}
+
 func TestProvisionConvergeNonConflictKeepsAttemptedDesired(t *testing.T) {
 	ops := &fakeOperations{}
 	client := setupKernelDriver(t, ops)

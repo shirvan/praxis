@@ -2,15 +2,24 @@ package orchestrator
 
 import (
 	"encoding/json"
+	"errors"
 	"testing"
 	"time"
 
+	restate "github.com/restatedev/sdk-go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/shirvan/praxis/internal/core/dag"
+	"github.com/shirvan/praxis/internal/drivers"
 	"github.com/shirvan/praxis/pkg/types"
 )
+
+func TestShouldAutoReplaceRequiresExplicitReplacementError(t *testing.T) {
+	plan := DeploymentPlan{AllowReplace: true}
+	assert.True(t, shouldAutoReplace(plan, drivers.ReplacementRequired(errors.New("immutable identity"))))
+	assert.False(t, shouldAutoReplace(plan, restate.TerminalError(errors.New("ownership conflict"), 409)), "an ordinary conflict must never enter the delete-and-reprovision branch")
+}
 
 func TestExecutionState_ApplyFailurePropagatesSkippedDependents(t *testing.T) {
 	resources := []PlanResource{

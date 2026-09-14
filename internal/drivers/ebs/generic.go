@@ -160,10 +160,10 @@ func (o *genericOperations) Create(ctx restate.ObjectContext, desired EBSVolumeS
 
 func (o *genericOperations) Converge(ctx restate.ObjectContext, desired EBSVolumeSpec, observed ObservedState, currentOutputs EBSVolumeOutputs) (EBSVolumeOutputs, error) {
 	if err := validateImmutableIdentity(desired, observed); err != nil {
-		return currentOutputs, restate.TerminalError(err, 409)
+		return currentOutputs, drivers.ReplacementRequired(err)
 	}
 	if desired.SizeGiB < observed.SizeGiB {
-		return currentOutputs, restate.TerminalError(fmt.Errorf("sizeGiB cannot shrink from %d to %d; delete and reprovision", observed.SizeGiB, desired.SizeGiB), 409)
+		return currentOutputs, drivers.ReplacementRequired(fmt.Errorf("sizeGiB cannot shrink from %d to %d; delete and reprovision", observed.SizeGiB, desired.SizeGiB))
 	}
 	api, _, err := o.apiForAccount(ctx, desired.Account)
 	if err != nil {

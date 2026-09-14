@@ -98,9 +98,9 @@ func (o *kernelOperations) Create(ctx restate.ObjectContext, desired IAMUserSpec
 func (o *kernelOperations) ConvergeProvisionChange(_ restate.ObjectContext, previous, next IAMUserSpec, _ ObservedState, currentOutputs IAMUserOutputs) (IAMUserOutputs, error) {
 	switch {
 	case previous.Account != next.Account:
-		return currentOutputs, restate.TerminalError(fmt.Errorf("account is immutable; delete and reprovision to change it"), 409)
+		return currentOutputs, drivers.ReplacementRequired(fmt.Errorf("account is immutable; delete and reprovision to change it"))
 	case previous.UserName != next.UserName:
-		return currentOutputs, restate.TerminalError(fmt.Errorf("userName is immutable; delete and reprovision to change it"), 409)
+		return currentOutputs, drivers.ReplacementRequired(fmt.Errorf("userName is immutable; delete and reprovision to change it"))
 	default:
 		return currentOutputs, nil
 	}

@@ -157,7 +157,7 @@ func (o *kernelOperations) observeSecret(ctx restate.ObjectContext, api SecretsM
 
 func (o *kernelOperations) convergeSecret(ctx restate.ObjectContext, api SecretsManagerSecretAPI, desired SecretsManagerSecretSpec, observed ObservedState) error {
 	if desired.Name != observed.Name {
-		return restate.TerminalError(fmt.Errorf("name is immutable; delete and recreate the secret to change its name"), 409)
+		return drivers.ReplacementRequired(fmt.Errorf("name is immutable; delete and recreate the secret to change its name"))
 	}
 
 	if observed.ScheduledForDeletion {

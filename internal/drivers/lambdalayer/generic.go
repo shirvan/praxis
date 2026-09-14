@@ -89,7 +89,7 @@ func (o *genericOperations) Create(ctx restate.ObjectContext, desired LambdaLaye
 }
 func (o *genericOperations) ConvergeProvisionChange(ctx restate.ObjectContext, previous, next LambdaLayerSpec, _ ObservedState, currentOutputs LambdaLayerOutputs) (LambdaLayerOutputs, error) {
 	if previous.LayerName != "" && previous.LayerName != next.LayerName {
-		return currentOutputs, restate.TerminalError(fmt.Errorf("layerName is immutable; delete and reprovision the layer"), 409)
+		return currentOutputs, drivers.ReplacementRequired(fmt.Errorf("layerName is immutable; delete and reprovision the layer"))
 	}
 	if !layerContentChanged(previous.Code, next.Code) && !layerMetadataChanged(previous, next) {
 		return currentOutputs, nil
@@ -103,7 +103,7 @@ func (o *genericOperations) ConvergeProvisionChange(ctx restate.ObjectContext, p
 }
 func (o *genericOperations) Converge(ctx restate.ObjectContext, desired LambdaLayerSpec, observed ObservedState, currentOutputs LambdaLayerOutputs) (LambdaLayerOutputs, error) {
 	if desired.LayerName != observed.LayerName {
-		return currentOutputs, restate.TerminalError(fmt.Errorf("layerName is immutable; delete and reprovision the layer"), 409)
+		return currentOutputs, drivers.ReplacementRequired(fmt.Errorf("layerName is immutable; delete and reprovision the layer"))
 	}
 	if observed.expectedVersion != 0 && observed.Version != observed.expectedVersion {
 		api, _, err := o.apiForAccount(ctx, desired.Account)

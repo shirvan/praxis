@@ -109,7 +109,7 @@ func (o *genericOperations) Create(ctx restate.ObjectContext, desired SQSQueuePo
 
 func (o *genericOperations) Converge(ctx restate.ObjectContext, desired SQSQueuePolicySpec, observed ObservedState, currentOutputs SQSQueuePolicyOutputs) (SQSQueuePolicyOutputs, error) {
 	if err := validateImmutableIdentity(desired, observed); err != nil {
-		return currentOutputs, restate.TerminalError(err, 409)
+		return currentOutputs, drivers.ReplacementRequired(err)
 	}
 	if policiesEqual(desired.Policy, observed.Policy) {
 		return currentOutputs, nil

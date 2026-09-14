@@ -126,7 +126,7 @@ func (o *genericOperations) Create(ctx restate.ObjectContext, desired ALBSpec) (
 
 func (o *genericOperations) Converge(ctx restate.ObjectContext, desired ALBSpec, observed ObservedState, currentOutputs ALBOutputs) (ALBOutputs, error) {
 	if hasImmutableChange(desired, observed) {
-		return currentOutputs, restate.TerminalError(fmt.Errorf("ALB %q has immutable changes (name or scheme); delete and reprovision it", observed.Name), 409)
+		return currentOutputs, drivers.ReplacementRequired(fmt.Errorf("ALB %q has immutable changes (name or scheme); delete and reprovision it", observed.Name))
 	}
 	api, _, err := o.apiForAccount(ctx, desired.Account)
 	if err != nil {
