@@ -18,9 +18,11 @@ Praxis services using three URL shapes:
 | Workflow | managed internally | (submitted by the command service) |
 
 - All bodies are `application/json`. Handlers that take no input accept an empty body.
-- **Idempotency:** pass an `idempotency-key` header to make any call exactly-once
-  across retries. The command service additionally derives idempotent workflow
-  submissions from the deployment key.
+- **Idempotency:** pass an `idempotency-key` header so Restate can deduplicate
+  durable RPC submissions across retries. This does not make an external AWS
+  request exactly-once; provider idempotency and observe-before-act checks still
+  govern ambiguous provider outcomes. The command service also derives stable
+  workflow submissions from the deployment key.
 - **Errors** are returned with meaningful HTTP status codes: 400 (validation),
   404 (not found), 409 (conflict), 500 (internal). Error strings embed stable
   error-code tokens (`VALIDATION_ERROR`, `NOT_FOUND`, `CONFLICT`, `TEMPLATE_INVALID`,

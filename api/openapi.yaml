@@ -7,9 +7,9 @@ info:
   description: >
     Declarative infrastructure automation. All operations are POSTs to the
     Restate ingress: /{Service}/{Handler} for stateless services and
-    /{Object}/{key}/{Handler} for Virtual Objects. Pass an `idempotency-key`
-    header for exactly-once semantics across retries.
-  version: 0.1.0
+    /{Object}/{key}/{Handler} for Virtual Objects. Restate journals durable RPC
+    invocations; provider calls may still be retried after ambiguous outcomes.
+  version: alpha
 servers:
   - url: http://localhost:8080
     description: Local Restate ingress
@@ -261,6 +261,129 @@ paths:
           content:
             application/json:
               schema: { type: object }
+
+  /PraxisCommandService/RollbackTo:
+    post:
+      operationId: rollbackTo
+      summary: Replay a completed deployment generation after current contract validation
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/RollbackToRequest' }
+      responses:
+        '200':
+          description: Rollback deployment accepted
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/DeployResponse' }
+        '409': { $ref: '#/components/responses/Conflict' }
+
+  /PraxisCommandService/Approve:
+    post:
+      operationId: approve
+      summary: Approve a deployment suspended at an approval gate
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ApprovalRequest' }
+      responses:
+        '200':
+          description: Approval delivered
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApprovalResponse' }
+        '409': { $ref: '#/components/responses/Conflict' }
+
+  /PraxisCommandService/Reject:
+    post:
+      operationId: reject
+      summary: Reject a deployment suspended at an approval gate
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ApprovalRequest' }
+      responses:
+        '200':
+          description: Rejection delivered
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApprovalResponse' }
+        '409': { $ref: '#/components/responses/Conflict' }
+
+  /PraxisCommandService/DeleteTemplate:
+    post:
+      operationId: deleteTemplate
+      summary: Remove a registered template
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/DeleteTemplateRequest' }
+      responses:
+        '200': { description: Template removed }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /PraxisCommandService/AddPolicy:
+    post:
+      operationId: addPolicy
+      summary: Add a global or template-scoped CUE policy
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/AddPolicyRequest' }
+      responses:
+        '200': { description: Policy stored }
+        '400': { $ref: '#/components/responses/ValidationError' }
+
+  /PraxisCommandService/RemovePolicy:
+    post:
+      operationId: removePolicy
+      summary: Remove a global or template-scoped CUE policy
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/RemovePolicyRequest' }
+      responses:
+        '200': { description: Policy removed }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /PraxisCommandService/ListPolicies:
+    post:
+      operationId: listPolicies
+      summary: List policies in a global or template scope
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ListPoliciesRequest' }
+      responses:
+        '200':
+          description: Policy summaries
+          content:
+            application/json:
+              schema: { type: array, items: { type: object } }
+
+  /PraxisCommandService/GetPolicy:
+    post:
+      operationId: getPolicy
+      summary: Fetch one policy, including its CUE source
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/GetPolicyRequest' }
+      responses:
+        '200':
+          description: Policy record
+          content:
+            application/json:
+              schema: { type: object }
+        '404': { $ref: '#/components/responses/NotFound' }
 
   /DeploymentStateObj/{deploymentKey}/GetDetail:
     post:
@@ -610,6 +733,67 @@ components:
         event:
           type: object
           description: CloudEvents v1.0 envelope with Praxis extensions (deployment, workspace, generation, category, severity)
+
+    RollbackToRequest:
+      type: object
+      required: [deploymentKey, toGeneration]
+      properties:
+        deploymentKey: { type: string }
+        toGeneration: { type: integer, format: int64, minimum: 1 }
+
+    ApprovalRequest:
+      type: object
+      required: [deploymentKey]
+      properties:
+        deploymentKey: { type: string }
+        decidedBy: { type: string, description: Caller-supplied identity recorded in the event }
+        comment: { type: string }
+
+    ApprovalResponse:
+      type: object
+      required: [deploymentKey, status]
+      properties:
+        deploymentKey: { type: string }
+        status: { $ref: '#/components/schemas/DeploymentStatus' }
+
+    DeleteTemplateRequest:
+      type: object
+      required: [name]
+      properties:
+        name: { type: string }
+
+    AddPolicyRequest:
+      type: object
+      required: [name, scope, source]
+      properties:
+        name: { type: string }
+        scope: { type: string, enum: [global, template] }
+        templateName: { type: string, description: Required when scope is template }
+        source: { type: string }
+        description: { type: string }
+
+    RemovePolicyRequest:
+      type: object
+      required: [name, scope]
+      properties:
+        name: { type: string }
+        scope: { type: string, enum: [global, template] }
+        templateName: { type: string, description: Required when scope is template }
+
+    ListPoliciesRequest:
+      type: object
+      required: [scope]
+      properties:
+        scope: { type: string, enum: [global, template] }
+        templateName: { type: string, description: Required when scope is template }
+
+    GetPolicyRequest:
+      type: object
+      required: [name, scope]
+      properties:
+        name: { type: string }
+        scope: { type: string, enum: [global, template] }
+        templateName: { type: string, description: Required when scope is template }
 
     NotificationSink:
       type: object

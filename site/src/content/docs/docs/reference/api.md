@@ -19,7 +19,10 @@ curl -X POST http://localhost:8080/PraxisCommandService/Apply \
 
 ## Main surfaces
 
-- `PraxisCommandService` accepts plan, apply, import, delete, approval, rollback, and discovery commands.
+- `PraxisCommandService` accepts plan, plan-deploy, deploy, apply, saved-plan apply,
+  import, delete, approve, reject, rollback-to, template, and policy commands.
+  The supported contract is `alpha`; use the complete reference for request
+  shapes and ingress visibility.
 - Deployment Virtual Objects expose current state, detail, events, and generations.
 - Resource Virtual Objects expose lifecycle handlers and read-only status, outputs, and inputs.
 - Workspace, template, auth, sink, and retention services expose their specific configuration contracts.
