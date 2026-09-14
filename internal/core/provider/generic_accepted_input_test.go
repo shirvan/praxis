@@ -25,7 +25,8 @@ func acceptedInputTestDescriptor() GenericDescriptor[acceptedInputTestSpec, acce
 		Kind: "AcceptedInputTest",
 		DecodeSpec: func(raw json.RawMessage, _ string) (acceptedInputTestSpec, error) {
 			var spec acceptedInputTestSpec
-			return spec, json.Unmarshal(raw, &spec)
+			err := json.Unmarshal(raw, &spec)
+			return spec, err
 		},
 		PlanIdentity:                 func(acceptedInputTestSpec, acceptedInputTestOutput) (string, bool) { return "id", true },
 		DiffFields:                   func(acceptedInputTestSpec, struct{}, acceptedInputTestOutput) []types.FieldDiff { return nil },

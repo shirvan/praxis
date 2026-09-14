@@ -750,23 +750,6 @@ func matchesCloudEvent(record orchestrator.SequencedCloudEvent, query orchestrat
 	return true
 }
 
-func isTerminalCloudEvent(record orchestrator.SequencedCloudEvent) bool {
-	status := types.DeploymentStatus(cloudEventStatus(record.Event))
-	if status != "" && isTerminalStatus(status) {
-		return true
-	}
-	switch record.Event.Type() {
-	case orchestrator.EventTypeDeploymentCompleted,
-		orchestrator.EventTypeDeploymentFailed,
-		orchestrator.EventTypeDeploymentCancelled,
-		orchestrator.EventTypeDeploymentDeleteDone,
-		orchestrator.EventTypeDeploymentDeleteFailed:
-		return true
-	default:
-		return false
-	}
-}
-
 func cloudEventPayload(event orchestrator.SequencedCloudEvent) map[string]any {
 	var payload map[string]any
 	if err := event.Event.DataAs(&payload); err != nil {

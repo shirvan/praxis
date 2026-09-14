@@ -231,11 +231,8 @@ func appendJSONValueDiffs(diffs *[]types.FieldDiff, path string, oldValue any, o
 	oldList, oldIsList := oldValue.([]any)
 	newList, newIsList := newValue.([]any)
 	if oldIsList && newIsList {
-		length := len(oldList)
-		if len(newList) > length {
-			length = len(newList)
-		}
-		for index := 0; index < length; index++ {
+		length := max(len(oldList), len(newList))
+		for index := range length {
 			var oldItem, newItem any
 			oldItemOK := index < len(oldList)
 			newItemOK := index < len(newList)

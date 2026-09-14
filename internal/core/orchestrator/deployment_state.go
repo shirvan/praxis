@@ -211,13 +211,15 @@ func orderPendingRemovals(byIdentity map[string]PendingRemoval) []PendingRemoval
 	}
 	byNodeID := make(map[string]PendingRemoval, len(byIdentity))
 	byGenerationAndName := make(map[string]string, len(byIdentity))
-	for identity, pending := range byIdentity {
+	for identity := range byIdentity {
+		pending := byIdentity[identity]
 		nodeID := pendingRemovalNodeID(identity, pending)
 		byNodeID[nodeID] = pending
 		byGenerationAndName[pendingRemovalDependencyID(pending, pending.Resource.Name)] = nodeID
 	}
 	nodes := make([]*types.ResourceNode, 0, len(byNodeID))
-	for nodeID, pending := range byNodeID {
+	for nodeID := range byNodeID {
+		pending := byNodeID[nodeID]
 		dependencies := make([]string, 0, len(pending.Resource.DependsOn))
 		for _, dependency := range pending.Resource.DependsOn {
 			if dependencyNodeID, ok := byGenerationAndName[pendingRemovalDependencyID(pending, dependency)]; ok {

@@ -89,9 +89,9 @@ func (s *invocationCredentialScope) refreshAll(ctx restate.Context) error {
 	s.mu.RLock()
 	aliases := make([]string, 0, len(s.snapshots))
 	clients := make(map[string]AuthClient, len(s.snapshots))
-	for alias, snapshot := range s.snapshots {
+	for alias := range s.snapshots {
 		aliases = append(aliases, alias)
-		clients[alias] = snapshot.client
+		clients[alias] = s.snapshots[alias].client
 	}
 	s.mu.RUnlock()
 	sort.Strings(aliases)

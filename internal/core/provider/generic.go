@@ -380,7 +380,7 @@ func jsonObject(value any) (map[string]any, error) {
 
 func jsonValueAtPath(object map[string]any, path string) (any, bool) {
 	var current any = object
-	for _, segment := range strings.Split(path, ".") {
+	for segment := range strings.SplitSeq(path, ".") {
 		values, ok := current.(map[string]any)
 		if !ok {
 			return nil, false

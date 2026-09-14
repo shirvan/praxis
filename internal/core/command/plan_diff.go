@@ -197,8 +197,8 @@ func maskSensitivePlanFields(resourceName string, fields []types.FieldDiff, sens
 	paths := make([]string, 0)
 	prefix := resourceName + "."
 	for fullPath := range sensitive.Paths {
-		if strings.HasPrefix(fullPath, prefix) {
-			paths = append(paths, strings.TrimPrefix(fullPath, prefix))
+		if path, ok := strings.CutPrefix(fullPath, prefix); ok {
+			paths = append(paths, path)
 		}
 	}
 	return types.MaskSensitiveFieldDiffs(fields, paths)

@@ -25,10 +25,10 @@ func TestObserveDeployment_IgnoresHistoricalTerminalEventUntilCurrentStateIsTerm
 	var details int
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		switch {
-		case r.URL.Path == "/DeploymentEventStore/app/ListSince":
+		switch r.URL.Path {
+		case "/DeploymentEventStore/app/ListSince":
 			_ = json.NewEncoder(w).Encode([]orchestrator.SequencedCloudEvent{{Sequence: 1, Event: event}})
-		case r.URL.Path == "/DeploymentStateObj/app/GetDetail":
+		case "/DeploymentStateObj/app/GetDetail":
 			details++
 			status := types.DeploymentRunning
 			if details > 1 {
