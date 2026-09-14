@@ -4,7 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
+	"reflect"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -31,6 +31,7 @@ func newObserveCmd(flags *rootFlags) *cobra.Command {
 		severity     string
 		resource     string
 		typePrefix   string
+		follow       bool
 	)
 
 	cmd := &cobra.Command{
@@ -76,17 +77,19 @@ Examples:
 					Severity:   severity,
 					Resource:   resource,
 				}
-				err = observeDeployment(ctx, client, key, pollInterval, query, flags.outputFormat(), renderer)
+				err = observeDeployment(ctx, client, key, pollInterval, query, flags.outputFormat(), renderer, follow)
 			default:
 				key, err = flags.resolveScopedResourceKey(ctx, client, kind, key)
 				if err != nil {
 					return err
 				}
-				err = observeResource(ctx, client, kind, key, pollInterval, flags.outputFormat(), renderer)
+				err = observeResource(ctx, client, kind, key, pollInterval, flags.outputFormat(), renderer, follow)
 			}
 			if isTimeoutError(err) {
-				printTimeoutError(renderer, timeout, key)
-				os.Exit(2)
+				if flags.outputFormat() != OutputJSON {
+					printTimeoutError(renderer, timeout, key)
+				}
+				return fmt.Errorf("observe %q timed out after %s: %w", key, timeout, context.DeadlineExceeded)
 			}
 			if errors.Is(err, context.Canceled) {
 				return fmt.Errorf("observe interrupted")
@@ -100,6 +103,7 @@ Examples:
 	cmd.Flags().StringVar(&severity, "severity", "", "Filter by severity (info, warn, error)")
 	cmd.Flags().StringVar(&resource, "resource", "", "Filter by resource name")
 	cmd.Flags().StringVar(&typePrefix, "type", "", "Filter by event type prefix")
+	cmd.Flags().BoolVar(&follow, "follow", false, "Continue observing after the current operation reaches a terminal state")
 	cmd.Flags().StringVar(&flags.account, "account", flags.account, "AWS account name for direct resource lookup (env: PRAXIS_ACCOUNT)")
 
 	return cmd
@@ -108,12 +112,13 @@ Examples:
 // observeDeployment polls the event stream and deployment status, displaying
 // incremental progress until a terminal state is reached. In JSON mode the
 // events are streamed as NDJSON: one JSON object per line per event.
-func observeDeployment(ctx context.Context, client *Client, key string, interval time.Duration, query orchestrator.EventQuery, format OutputFormat, renderer *Renderer) error {
+func observeDeployment(ctx context.Context, client *Client, key string, interval time.Duration, query orchestrator.EventQuery, format OutputFormat, renderer *Renderer, follow bool) error {
 	if format != OutputJSON {
 		_, _ = fmt.Fprintf(renderer.out, "%s\n\n", renderer.renderSection(fmt.Sprintf("Observing deployment %s...", key)))
 	}
 
 	var lastSeq int64
+	wasTerminal := false
 
 	for {
 		events, err := client.GetDeploymentCloudEvents(ctx, key, lastSeq)
@@ -133,19 +138,28 @@ func observeDeployment(ctx context.Context, client *Client, key string, interval
 		if len(events) > 0 {
 			lastSeq = events[len(events)-1].Sequence
 		}
-		for i := range events {
-			if isTerminalCloudEvent(events[i]) {
-				if format != OutputJSON {
-					status := cloudEventStatus(events[i].Event)
-					_, _ = fmt.Fprintln(renderer.out)
-					_, _ = fmt.Fprintf(renderer.out, "%s %s\n",
-						renderer.renderSection("Deployment reached terminal state:"),
-						renderer.renderStatus(status))
-					_, _ = fmt.Fprintf(renderer.out, "%s\n",
-						renderer.renderMuted("Run 'praxis get Deployment/"+key+"' for full details."))
-				}
-				return nil
-			}
+		// The deployment state is authoritative. Historical terminal events are
+		// intentionally ignored for completion; this also covers deletes and
+		// rollbacks, which share the same event stream.
+		detail, stateErr := client.GetDeployment(ctx, key)
+		if stateErr != nil {
+			return fmt.Errorf("observe: get deployment: %w", stateErr)
+		}
+		if detail == nil {
+			return fmt.Errorf("deployment %q not found", key)
+		}
+		terminal := isTerminalStatus(detail.Status)
+		if terminal && !wasTerminal && format != OutputJSON {
+			_, _ = fmt.Fprintln(renderer.out)
+			_, _ = fmt.Fprintf(renderer.out, "%s %s\n",
+				renderer.renderSection("Deployment reached terminal state:"),
+				renderer.renderStatus(string(detail.Status)))
+			_, _ = fmt.Fprintf(renderer.out, "%s\n",
+				renderer.renderMuted("Run 'praxis get Deployment/"+key+"' for full details."))
+		}
+		wasTerminal = terminal
+		if terminal && !follow {
+			return nil
 		}
 
 		select {
@@ -159,18 +173,21 @@ func observeDeployment(ctx context.Context, client *Client, key string, interval
 // observeResource polls a single cloud resource's status and displays changes
 // until it reaches a terminal state (Ready, Error, or Deleted). In JSON mode
 // each status change is streamed as one NDJSON line.
-func observeResource(ctx context.Context, client *Client, kind, key string, interval time.Duration, format OutputFormat, renderer *Renderer) error {
+func observeResource(ctx context.Context, client *Client, kind, key string, interval time.Duration, format OutputFormat, renderer *Renderer, follow bool) error {
 	if format != OutputJSON {
 		_, _ = fmt.Fprintf(renderer.out, "%s\n\n", renderer.renderSection(fmt.Sprintf("Observing %s/%s...", kind, key)))
 	}
 
 	var lastStatus types.ResourceStatus
+	var lastResponse *types.StatusResponse
 	for {
 		resp, err := client.GetResourceStatus(ctx, kind, key)
 		if err != nil {
 			return fmt.Errorf("observe: get status: %w", err)
 		}
-		if resp.Status != lastStatus {
+		previousStatus := lastStatus
+		changed := lastResponse == nil || !reflect.DeepEqual(*resp, *lastResponse)
+		if changed {
 			if format == OutputJSON {
 				if err := printJSONLine(resp); err != nil {
 					return err
@@ -188,15 +205,19 @@ func observeResource(ctx context.Context, client *Client, kind, key string, inte
 				}
 			}
 			lastStatus = resp.Status
+			responseCopy := *resp
+			lastResponse = &responseCopy
 		}
 		if isTerminalResourceStatus(resp.Status) {
-			if format != OutputJSON {
+			if !isTerminalResourceStatus(previousStatus) && format != OutputJSON {
 				_, _ = fmt.Fprintln(renderer.out)
 				_, _ = fmt.Fprintf(renderer.out, "%s %s\n",
 					renderer.renderSection(fmt.Sprintf("%s/%s reached terminal state:", kind, key)),
 					renderer.renderStatus(string(resp.Status)))
 			}
-			return nil
+			if !follow {
+				return nil
+			}
 		}
 
 		select {

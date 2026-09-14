@@ -8,7 +8,9 @@
 package cli
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -39,6 +41,8 @@ const (
 func ExitCodeForError(msg string) int {
 	lower := strings.ToLower(msg)
 	switch {
+	case strings.Contains(lower, "timed out"), strings.Contains(lower, "deadline exceeded"):
+		return ExitTimeout
 	case IsAuthErrorMessage(msg):
 		return ExitAuth
 	case strings.Contains(msg, string(types.ErrCodeNotFound)),
@@ -68,6 +72,9 @@ func ExitCodeForError(msg string) int {
 func HandleError(err error) int {
 	msg := err.Error()
 	code := ExitCodeForError(msg)
+	if errors.Is(err, context.DeadlineExceeded) {
+		code = ExitTimeout
+	}
 
 	if currentRootFlags != nil && currentRootFlags.outputFormat() == OutputJSON {
 		envelope := map[string]any{"error": msg, "exitCode": code}

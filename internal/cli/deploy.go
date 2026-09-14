@@ -155,13 +155,14 @@ func deployFromFile(ctx context.Context, flags *rootFlags, templatePath string, 
 		printPlan(renderer, planResp.Plan)
 	}
 
-	if planResp.Plan == nil || !planResp.Plan.Summary.HasChanges() {
+	if (planResp.Plan == nil || !planResp.Plan.Summary.HasChanges()) && !deployOperationRequested(opts) {
 		if flags.outputFormat() == OutputJSON {
 			return printJSON(planResp)
 		}
 		return nil
 	}
 
+	printDeployOperationIntent(flags, renderer, opts)
 	if proceed, err := confirmOrFail(flags, renderer, opts.yes); err != nil || !proceed {
 		return err
 	}
@@ -231,13 +232,14 @@ func deployFromTemplate(ctx context.Context, flags *rootFlags, templateName stri
 		printPlan(renderer, planResp.Plan)
 	}
 
-	if planResp.Plan == nil || !planResp.Plan.Summary.HasChanges() {
+	if (planResp.Plan == nil || !planResp.Plan.Summary.HasChanges()) && !deployOperationRequested(opts) {
 		if flags.outputFormat() == OutputJSON {
 			return printJSON(planResp)
 		}
 		return nil
 	}
 
+	printDeployOperationIntent(flags, renderer, opts)
 	if proceed, err := confirmOrFail(flags, renderer, opts.yes); err != nil || !proceed {
 		return err
 	}
@@ -323,7 +325,7 @@ func deployFromSavedPlan(ctx context.Context, flags *rootFlags, opts deployOpts)
 	if flags.outputFormat() != OutputJSON && saved.Diff != nil {
 		printPlan(renderer, saved.Diff)
 	}
-	if saved.Diff == nil || !saved.Diff.Summary.HasChanges() {
+	if (saved.Diff == nil || !saved.Diff.Summary.HasChanges()) && !opts.orphanRemoved {
 		if flags.outputFormat() == OutputJSON {
 			return printJSON(struct {
 				types.SavedPlan
@@ -332,6 +334,7 @@ func deployFromSavedPlan(ctx context.Context, flags *rootFlags, opts deployOpts)
 		}
 		return nil
 	}
+	printDeployOperationIntent(flags, renderer, opts)
 	if proceed, err := confirmOrFail(flags, renderer, opts.yes); err != nil || !proceed {
 		return err
 	}
@@ -439,13 +442,34 @@ func finishDeployment(flags *rootFlags, ctx context.Context, client *Client, ren
 		cancel()
 	}
 	if isTimeoutError(err) {
-		printTimeoutError(renderer, timeout, deploymentKey)
-		os.Exit(2)
+		if !jsonOut {
+			printTimeoutError(renderer, timeout, deploymentKey)
+		}
+		return fmt.Errorf("deployment %q timed out after %s: %w", deploymentKey, timeout, context.DeadlineExceeded)
 	}
 	if errors.Is(err, context.Canceled) {
 		return fmt.Errorf("interrupted while waiting for deployment %q; it continues in the background — use 'praxis get Deployment/%s' to check progress", deploymentKey, deploymentKey)
 	}
 	return err
+}
+
+// deployOperationRequested reports flags that must reach Core even when the
+// provider diff is empty. Core still owns the operation semantics (including
+// whether a replacement target exists), so the CLI must not short-circuit it.
+func deployOperationRequested(opts deployOpts) bool {
+	return len(opts.replace) > 0 || opts.orphanRemoved
+}
+
+func printDeployOperationIntent(flags *rootFlags, renderer *Renderer, opts deployOpts) {
+	if flags.outputFormat() == OutputJSON {
+		return
+	}
+	if len(opts.replace) > 0 {
+		_, _ = fmt.Fprintf(renderer.out, "Replacement requested for: %s\n", strings.Join(opts.replace, ", "))
+	}
+	if opts.orphanRemoved {
+		_, _ = fmt.Fprintln(renderer.out, "Removed resources will be orphaned.")
+	}
 }
 
 func optionalInt(value int) *int {

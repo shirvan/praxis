@@ -1,6 +1,11 @@
 package cli
 
 import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"os"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -43,4 +48,32 @@ func TestExitCodeForError_Conflict(t *testing.T) {
 func TestExitCodeForError_General(t *testing.T) {
 	assert.Equal(t, ExitGeneral, ExitCodeForError("connection refused"))
 	assert.Equal(t, ExitGeneral, ExitCodeForError("INTERNAL_ERROR: boom"))
+}
+
+func TestHandleError_TimeoutJSONEnvelope(t *testing.T) {
+	originalFlags := currentRootFlags
+	currentRootFlags = &rootFlags{output: "json"}
+	defer func() { currentRootFlags = originalFlags }()
+
+	originalStderr := os.Stderr
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.Stderr = w
+	output := make(chan string, 1)
+	go func() {
+		data, _ := io.ReadAll(r)
+		output <- string(data)
+	}()
+
+	code := HandleError(errors.Join(errors.New("deployment timed out"), context.DeadlineExceeded))
+	_ = w.Close()
+	os.Stderr = originalStderr
+
+	assert.Equal(t, ExitTimeout, code)
+	var envelope map[string]any
+	assert.NoError(t, json.Unmarshal([]byte(<-output), &envelope))
+	assert.Equal(t, float64(ExitTimeout), envelope["exitCode"])
+	assert.Contains(t, envelope["error"], "timed out")
 }
