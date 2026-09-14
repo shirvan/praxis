@@ -7,7 +7,8 @@
 # For most deployments, the Helm chart is recommended instead:
 #
 #   helm install praxis charts/praxis \
-#     --namespace praxis-system --create-namespace
+#     --namespace praxis-system --create-namespace \
+#     --wait --timeout 10m
 #
 # These raw manifests exist for environments where Helm is not available.
 #

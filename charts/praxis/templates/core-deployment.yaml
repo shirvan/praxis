@@ -14,6 +14,8 @@ spec:
       {{- include "praxis.selectorLabels" (dict "root" . "component" "core") | nindent 6 }}
   template:
     metadata:
+      annotations:
+        {{- include "praxis.podAnnotations" . | nindent 8 }}
       labels:
         {{- include "praxis.labels" . | nindent 8 }}
         {{- include "praxis.selectorLabels" (dict "root" . "component" "core") | nindent 8 }}

@@ -110,3 +110,14 @@ imagePullSecrets:
   {{- toYaml . | nindent 2 }}
 {{- end }}
 {{- end }}
+
+{{/*
+Pod rollout annotations. Release.Revision ensures same-tag alpha upgrades
+replace pods, while checksums restart workloads when chart-managed config or
+credentials change.
+*/}}
+{{- define "praxis.podAnnotations" -}}
+checksum/config: {{ include (print .Template.BasePath "/configmap.yaml") . | sha256sum | quote }}
+checksum/managed-secret: {{ include (print .Template.BasePath "/secret.yaml") . | sha256sum | quote }}
+praxis.io/release-revision: {{ .Release.Revision | quote }}
+{{- end }}

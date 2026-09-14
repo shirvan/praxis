@@ -10,7 +10,7 @@ global:
   # -- Default image tag for all Praxis images
   imageTag: alpha
   # -- Image pull policy
-  imagePullPolicy: IfNotPresent
+  imagePullPolicy: Always
   # -- Image pull secrets (if using a private registry)
   imagePullSecrets: []
 
