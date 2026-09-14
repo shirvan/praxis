@@ -262,8 +262,7 @@ func TestGenericSQSQueueRejectsUnownedSameNameQueue(t *testing.T) {
 	assert.Equal(t, map[string]string{"owner": "external"}, api.current().Tags)
 
 	_, deleteErr := ingress.Object[restate.Void, restate.Void](client, ServiceName, managedQueueKey, "Delete").Request(t.Context(), restate.Void{})
-	require.Error(t, deleteErr)
-	assert.Contains(t, deleteErr.Error(), "refusing to delete")
+	require.NoError(t, deleteErr, "an unowned failed candidate is a kernel no-op for Delete")
 	assert.Zero(t, api.snapshot().Deletes, "a failed Provision must not let Delete remove the unowned name match")
 	assert.Equal(t, "generic-orders", api.current().QueueName)
 }

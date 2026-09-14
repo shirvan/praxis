@@ -111,7 +111,9 @@ func TestDesiredWithIgnoredObservedPreservesNestedSiblingsListsAndAbsentValues(t
 	assert.Equal(t, "managed", merged.Nested.Keep, "an absent observed branch must not delete nonignored siblings")
 	assert.Equal(t, map[string]string{"managed": "external", "keep": "desired"}, merged.Tags)
 	assert.Equal(t, []string{"group-external"}, merged.Groups)
-	assert.Nil(t, merged.Optional, "an absent observed leaf removes only its ignored branch")
+	require.NotNil(t, merged.Optional)
+	assert.Empty(t, merged.Optional.Ignored, "an absent observed leaf is cleared")
+	assert.Equal(t, "managed", merged.Optional.Keep, "an absent observed leaf must not delete nonignored siblings")
 }
 
 func TestDesiredWithIgnoredObservedRejectsUnprojectedObservedValues(t *testing.T) {
