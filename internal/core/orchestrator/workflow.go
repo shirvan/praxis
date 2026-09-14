@@ -9,6 +9,7 @@ package orchestrator
 
 import (
 	"fmt"
+	"maps"
 	"time"
 
 	restate "github.com/restatedev/sdk-go"
@@ -490,9 +491,13 @@ func (w *DeploymentWorkflow) Run(ctx restate.WorkflowContext, plan DeploymentPla
 		// Provision completion, dispatch deadlines, and readiness polls are
 		// selected together. A pending readiness check therefore cannot hold
 		// independent DAG branches behind a blocking sleep loop.
-		event, err := waitForSchedulerEvent(ctx, inFlight, readiness)
+		nextRetryAt, _ := exec.nextRetryAt()
+		event, err := waitForSchedulerEvent(ctx, inFlight, readiness, nextRetryAt, loopNow)
 		if err != nil {
 			return DeploymentResult{}, fmt.Errorf("wait for scheduled resource event: %w", err)
+		}
+		if event.kind == schedulerRetryReady {
+			continue
 		}
 		resourceName := event.name
 		resource := exec.plan[resourceName]
@@ -861,12 +866,8 @@ func mergeReadinessOutputs(outputs, readinessOutputs map[string]any) map[string]
 		return outputs
 	}
 	merged := make(map[string]any, len(outputs)+len(readinessOutputs))
-	for key, value := range outputs {
-		merged[key] = value
-	}
-	for key, value := range readinessOutputs {
-		merged[key] = value
-	}
+	maps.Copy(merged, outputs)
+	maps.Copy(merged, readinessOutputs)
 	return merged
 }
 

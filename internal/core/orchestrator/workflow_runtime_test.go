@@ -33,17 +33,20 @@ type workflowDriftOutput struct {
 }
 
 type workflowDriftOps struct {
-	values       sync.Map
-	converges    atomic.Int32
-	deletes      atomic.Int32
-	ordinary409  atomic.Bool
-	ready        atomic.Bool
-	delays       sync.Map
-	deleteDelays sync.Map
-	aCreated     chan struct{}
-	yCreated     chan struct{}
-	aCreateOnce  sync.Once
-	yCreateOnce  sync.Once
+	values           sync.Map
+	converges        atomic.Int32
+	deletes          atomic.Int32
+	ordinary409      atomic.Bool
+	ready            atomic.Bool
+	delays           sync.Map
+	deleteDelays     sync.Map
+	aCreated         chan struct{}
+	yCreated         chan struct{}
+	aCreateOnce      sync.Once
+	yCreateOnce      sync.Once
+	retryCreate      atomic.Bool
+	retrySucceeded   chan struct{}
+	retrySuccessOnce sync.Once
 }
 
 func (o *workflowDriftOps) Observe(ctx restate.ObjectContext, desired workflowDriftSpec, _ workflowDriftOutput) (kernel.Observation[workflowDriftSpec], error) {
@@ -63,12 +66,18 @@ func (o *workflowDriftOps) Create(ctx restate.ObjectContext, desired workflowDri
 		}
 	}
 	return restate.Run(ctx, func(restate.RunContext) (kernel.CreateResult[workflowDriftOutput], error) {
+		if desired.Name == "retry" && o.retryCreate.CompareAndSwap(true, false) {
+			return kernel.CreateResult[workflowDriftOutput]{}, types.NewRetryableErrorWithDelay(fmt.Errorf("temporary create failure"), 10*time.Millisecond)
+		}
 		o.values.Store(desired.Name, desired.Value)
 		if desired.Name == "a" && o.aCreated != nil {
 			o.aCreateOnce.Do(func() { close(o.aCreated) })
 		}
 		if desired.Name == "y" && o.yCreated != nil {
 			o.yCreateOnce.Do(func() { close(o.yCreated) })
+		}
+		if desired.Name == "retry" && o.retrySucceeded != nil {
+			o.retrySuccessOnce.Do(func() { close(o.retrySucceeded) })
 		}
 		return kernel.CreateResult[workflowDriftOutput]{SeedOutputs: workflowDriftOutput{Name: desired.Name, Value: desired.Value}, Created: true}, nil
 	})
@@ -328,6 +337,54 @@ func TestWorkflowSchedulesIndependentBranchWhileReadinessIsPending(t *testing.T)
 	require.NoError(t, <-released)
 	assert.True(t, <-advanced, "z's dependent must be dispatched while a is pending readiness")
 	assert.Equal(t, types.DeploymentComplete, result.Status)
+}
+
+func TestWorkflowWakesRetryWhileIndependentProvisionIsInFlight(t *testing.T) {
+	ops := &workflowDriftOps{}
+	ops.delays.Store("slow", 3*time.Second)
+	ops.retrySucceeded = make(chan struct{})
+	ops.retryCreate.Store(true)
+	registry, err := provider.NewRegistryWithAdapters(workflowDriftAdapter())
+	require.NoError(t, err)
+	env := restatetest.Start(t,
+		restate.Reflect(workflowDriftDriver(ops)), restate.Reflect(DeploymentStateObj{}), restate.Reflect(ResourceEventOwnerObj{}),
+		restate.Reflect(ResourceEventBridge{}), restate.Reflect(DeploymentIndex{}), restate.Reflect(ResourceIndex{}),
+		restate.Reflect(workflowDriftEventBus{}), restate.Reflect(NewDeploymentWorkflow(registry)),
+	)
+	client := env.Ingress()
+	waitDisabled := false
+	lifecycle := &types.LifecyclePolicy{Reconcile: types.ReconcileModeAuto, Wait: &types.ResourceWaitPolicy{Enabled: &waitDisabled}}
+	plan := DeploymentPlan{
+		Key: "retry-wakeup", Account: "test", AccountID: "123456789012",
+		Resources: []PlanResource{
+			workflowDriftResourceWithLifecycle("retry", lifecycle, nil),
+			workflowDriftResourceWithLifecycle("slow", lifecycle, nil),
+		},
+		RetryConfig: &RetryConfig{MaxRetries: 1, BaseDelay: 10 * time.Millisecond, MaxDelay: 10 * time.Millisecond},
+		CreatedAt:   time.Now().UTC(),
+	}
+	_, err = ingress.Object[DeploymentPlan, int64](client, DeploymentStateServiceName, plan.Key, "InitDeployment").Request(t.Context(), plan)
+	require.NoError(t, err)
+
+	type workflowResult struct {
+		result DeploymentResult
+		err    error
+	}
+	resultCh := make(chan workflowResult, 1)
+	go func() {
+		result, runErr := ingress.Workflow[DeploymentPlan, DeploymentResult](client, DeploymentWorkflowServiceName, "retry-wakeup-apply", "Run").Request(t.Context(), plan)
+		resultCh <- workflowResult{result: result, err: runErr}
+	}()
+	select {
+	case <-ops.retrySucceeded:
+	case <-time.After(2 * time.Second):
+		t.Fatal("retry was blocked by the independent slow provision")
+	}
+	_, slowCompleted := ops.values.Load("slow")
+	assert.False(t, slowCompleted, "independent slow provision completed before retry wakeup")
+	result := <-resultCh
+	require.NoError(t, result.err)
+	assert.Equal(t, types.DeploymentComplete, result.result.Status)
 }
 
 func TestWorkflowSchedulesAroundBlockedReadinessStatus(t *testing.T) {

@@ -48,6 +48,7 @@ const (
 	schedulerReadinessResponse
 	schedulerReadinessResourceTimedOut
 	schedulerReadinessMaxWaitTimedOut
+	schedulerRetryReady
 )
 
 type schedulerEvent struct {
@@ -79,15 +80,17 @@ func waitFirstScheduled[T any](ctx restate.WorkflowContext, candidates []schedul
 }
 
 // waitForSchedulerEvent selects every in-flight provision, dispatch deadline,
-// readiness poll, and readiness deadline in a stable input order. Restate
-// records the selected future, so sorting is required for deterministic replay
-// when two events become ready at the same time.
+// readiness poll, readiness deadline, and retry wakeup in a stable input order.
+// Restate records the selected future, so sorting is required for deterministic
+// replay when two events become ready at the same time.
 func waitForSchedulerEvent(
 	ctx restate.WorkflowContext,
 	inFlight map[string]*inFlightProvision,
 	readiness map[string]*pendingReadiness,
+	retryAt time.Time,
+	now time.Time,
 ) (schedulerEvent, error) {
-	candidates := make([]scheduledFuture[schedulerEvent], 0, 2*(len(inFlight)+len(readiness)))
+	candidates := make([]scheduledFuture[schedulerEvent], 0, 2*(len(inFlight)+len(readiness))+1)
 	provisionNames := make([]string, 0, len(inFlight))
 	for name := range inFlight {
 		provisionNames = append(provisionNames, name)
@@ -116,6 +119,14 @@ func waitForSchedulerEvent(
 		if pending.maxDeadline != nil {
 			candidates = append(candidates, scheduledFuture[schedulerEvent]{schedulerEvent{name: name, kind: schedulerReadinessMaxWaitTimedOut}, pending.maxDeadline})
 		}
+	}
+	if !retryAt.IsZero() {
+		delay := retryAt.Sub(now)
+		delay = max(time.Duration(0), delay)
+		candidates = append(candidates, scheduledFuture[schedulerEvent]{
+			value:  schedulerEvent{kind: schedulerRetryReady},
+			future: restate.After(ctx, delay),
+		})
 	}
 	return waitFirstScheduled(ctx, candidates)
 }
