@@ -275,6 +275,20 @@ func (s *PraxisCommandService) sensitiveFieldsFor(kind string) []string {
 	return nil
 }
 
+// expressionFallbackFields flattens the resource's spec object so field paths
+// match adapter diffs (spec.foo), then applies the same sensitive-path masking.
+// PlanResource.Spec is the complete resource document, whose outer "spec"
+// field must not become an extra spec.spec prefix.
+func expressionFallbackFields(resource *orchestrator.PlanResource, sensitive []string) []types.FieldDiff {
+	var document struct {
+		Spec json.RawMessage `json:"spec"`
+	}
+	if err := json.Unmarshal(resource.Spec, &document); err == nil && len(document.Spec) > 0 {
+		return types.MaskSensitiveFieldDiffs(corediff.FieldDiffsFromJSON(document.Spec), sensitive)
+	}
+	return types.MaskSensitiveFieldDiffs(corediff.FieldDiffsFromJSON(resource.Spec), sensitive)
+}
+
 func (s *PraxisCommandService) planExpressionResource(
 	ctx restate.Context,
 	resource *orchestrator.PlanResource,
@@ -290,7 +304,7 @@ func (s *PraxisCommandService) planExpressionResource(
 	if len(liveOutputs) == 0 {
 		ctx.Log().Info("plan: no outputs available for expression resource, showing as create",
 			"resource", resource.Name, "kind", resource.Kind)
-		fields := types.MaskSensitiveFieldDiffs(corediff.FieldDiffsFromJSON(resource.Spec), sensitive)
+		fields := expressionFallbackFields(resource, sensitive)
 		return types.OpCreate, fields, "", nil
 	}
 
@@ -299,7 +313,7 @@ func (s *PraxisCommandService) planExpressionResource(
 	if err != nil {
 		ctx.Log().Info("plan: expression hydration failed, showing as create",
 			"resource", resource.Name, "kind", resource.Kind, "error", err)
-		fields := types.MaskSensitiveFieldDiffs(corediff.FieldDiffsFromJSON(resource.Spec), sensitive)
+		fields := expressionFallbackFields(resource, sensitive)
 		return types.OpCreate, fields, "", nil
 	}
 
@@ -315,7 +329,7 @@ func (s *PraxisCommandService) planExpressionResource(
 	if err != nil {
 		ctx.Log().Info("plan: BuildKey failed on hydrated spec, showing as create",
 			"resource", resource.Name, "kind", resource.Kind, "error", err)
-		fields := types.MaskSensitiveFieldDiffs(corediff.FieldDiffsFromJSON(resource.Spec), sensitive)
+		fields := expressionFallbackFields(resource, sensitive)
 		return types.OpCreate, fields, "", nil
 	}
 	resolvedKey, err := provider.ScopeKey(resource.AccountID, providerKey)
@@ -329,7 +343,7 @@ func (s *PraxisCommandService) planExpressionResource(
 	if err != nil {
 		ctx.Log().Info("plan: DecodeSpec failed on hydrated spec, showing as create",
 			"resource", resource.Name, "kind", resource.Kind, "error", err)
-		fields := types.MaskSensitiveFieldDiffs(corediff.FieldDiffsFromJSON(resource.Spec), sensitive)
+		fields := expressionFallbackFields(resource, sensitive)
 		return types.OpCreate, fields, "", nil
 	}
 

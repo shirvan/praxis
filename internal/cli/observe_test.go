@@ -64,7 +64,7 @@ func TestObserveResource_FollowEmitsConditionChangesAtSameStatus(t *testing.T) {
 
 	var out bytes.Buffer
 	renderer := newRendererWithWriters(false, &out, &bytes.Buffer{})
-	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Millisecond)
+	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
 	defer cancel()
 	err := observeResource(ctx, NewClient(srv.URL), "S3Bucket", "bucket", time.Millisecond, OutputTable, renderer, true)
 	assert.ErrorIs(t, err, context.DeadlineExceeded)

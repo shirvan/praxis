@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"github.com/shirvan/praxis/internal/core/orchestrator"
 	"github.com/shirvan/praxis/internal/core/resolver"
@@ -39,6 +40,19 @@ func TestMaskSensitivePlanFields_MasksStructuredAncestor(t *testing.T) {
 	masked := maskSensitivePlanFields("function", fields, sensitive)
 	assert.Equal(t, types.SensitiveFieldPlaceholder, masked[0].OldValue)
 	assert.Equal(t, types.SensitiveFieldPlaceholder, masked[0].NewValue)
+}
+
+func TestExpressionFallbackFields_MasksSensitiveSpecField(t *testing.T) {
+	resource := &orchestrator.PlanResource{
+		Spec: json.RawMessage(`{"kind":"Lambda","spec":{"environment":{"PASSWORD":"raw-secret","MODE":"prod"}}}`),
+	}
+	sensitive := []string{"spec.environment.PASSWORD"}
+
+	fields := expressionFallbackFields(resource, sensitive)
+	encoded, err := json.Marshal(fields)
+	require.NoError(t, err)
+	assert.NotContains(t, string(encoded), "raw-secret")
+	assert.Contains(t, string(encoded), types.SensitiveFieldPlaceholder)
 }
 
 func TestNormalizedLifecycleJSON_IsStableJSONObject(t *testing.T) {
