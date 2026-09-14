@@ -139,7 +139,7 @@ func TestIAMGroupReconcile_DetectsInlinePolicyDrift(t *testing.T) {
 	_, err = iamClient.PutGroupPolicy(context.Background(), &iamsdk.PutGroupPolicyInput{GroupName: aws.String(groupName), PolicyName: aws.String("inline-access"), PolicyDocument: aws.String(deny)})
 	require.NoError(t, err)
 
-	result, err := ingress.Object[restate.Void, types.ReconcileResult](client, iamgroup.ServiceName, groupName, "Reconcile").Request(t.Context(), restate.Void{})
+	result, err := ingress.Object[types.ReconcileRequest, types.ReconcileResult](client, iamgroup.ServiceName, groupName, "Reconcile").Request(t.Context(), types.ReconcileRequest{})
 	require.NoError(t, err)
 	assert.True(t, result.Drift)
 	assert.True(t, result.Correcting)

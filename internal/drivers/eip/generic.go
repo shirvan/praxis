@@ -124,7 +124,8 @@ func (o *genericOperations) Create(ctx restate.ObjectContext, desired ElasticIPS
 		allocationID, publicIP, allocateErr := api.AllocateAddress(rc, desired)
 		return ElasticIPOutputs{AllocationId: allocationID, PublicIp: publicIP}, allocateErr
 	}, classifyEIPCreate)
-	return kernel.CreateResult[ElasticIPOutputs]{SeedOutputs: seed}, err
+	return kernel.CreateResult[ElasticIPOutputs]{Created: err == nil,
+		SeedOutputs: seed}, err
 }
 
 func (o *genericOperations) ConvergeProvisionChange(_ restate.ObjectContext, previous, next ElasticIPSpec, _ ObservedState, currentOutputs ElasticIPOutputs) (ElasticIPOutputs, error) {

@@ -340,7 +340,7 @@ func TestDeleteTopicKeepsTombstoneAndReconcileCannotResurrect(t *testing.T) {
 	api.mu.Lock()
 	getCallsAfterDelete := api.getCalls
 	api.mu.Unlock()
-	result, err := ingress.Object[restate.Void, types.ReconcileResult](client, ServiceName, key, "Reconcile").Request(t.Context(), restate.Void{})
+	result, err := ingress.Object[types.ReconcileRequest, types.ReconcileResult](client, ServiceName, key, "Reconcile").Request(t.Context(), types.ReconcileRequest{})
 	require.NoError(t, err)
 	assert.Equal(t, types.ReconcileResult{}, result)
 	api.mu.Lock()
@@ -459,7 +459,7 @@ func TestGenericSNSTopicReconcileReportsExternalDeleteWithoutRecreation(t *testi
 	api.observed = ObservedState{}
 	api.mu.Unlock()
 
-	result, err := ingress.Object[restate.Void, types.ReconcileResult](client, ServiceName, key, "Reconcile").Request(t.Context(), restate.Void{})
+	result, err := ingress.Object[types.ReconcileRequest, types.ReconcileResult](client, ServiceName, key, "Reconcile").Request(t.Context(), types.ReconcileRequest{})
 	require.NoError(t, err)
 	assert.True(t, result.ReplacementRequired)
 	assert.Contains(t, result.Error, "SNSTopic resource was deleted externally")
@@ -480,7 +480,7 @@ func TestGenericSNSTopicObservedImportDoesNotAddManagedTags(t *testing.T) {
 		ResourceID: "read-only", Account: "test",
 	})
 	require.NoError(t, err)
-	_, err = ingress.Object[restate.Void, types.ReconcileResult](client, ServiceName, key, "Reconcile").Request(t.Context(), restate.Void{})
+	_, err = ingress.Object[types.ReconcileRequest, types.ReconcileResult](client, ServiceName, key, "Reconcile").Request(t.Context(), types.ReconcileRequest{})
 	require.NoError(t, err)
 	api.mu.Lock()
 	defer api.mu.Unlock()

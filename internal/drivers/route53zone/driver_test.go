@@ -450,7 +450,7 @@ func TestGenericHostedZoneExternalDeleteRequiresReplacementWithoutCreate(t *test
 	delete(api.zones, "Z123456")
 	delete(api.nameIndex, key)
 	api.mu.Unlock()
-	result, err := ingress.Object[restate.Void, types.ReconcileResult](client, ServiceName, key, "Reconcile").Request(t.Context(), restate.Void{})
+	result, err := ingress.Object[types.ReconcileRequest, types.ReconcileResult](client, ServiceName, key, "Reconcile").Request(t.Context(), types.ReconcileRequest{})
 	require.NoError(t, err)
 	assert.True(t, result.ReplacementRequired)
 	assert.Contains(t, result.Error, "deleted externally")
@@ -551,7 +551,7 @@ func TestReconcile_CommentDriftCorrected(t *testing.T) {
 	api.zones["Z123456"] = obs
 	api.mu.Unlock()
 
-	result, err := ingress.Object[restate.Void, types.ReconcileResult](client, ServiceName, key, "Reconcile").Request(t.Context(), restate.Void{})
+	result, err := ingress.Object[types.ReconcileRequest, types.ReconcileResult](client, ServiceName, key, "Reconcile").Request(t.Context(), types.ReconcileRequest{})
 	require.NoError(t, err)
 	assert.True(t, result.Drift)
 	assert.True(t, result.Correcting)
@@ -578,7 +578,7 @@ func TestReconcile_ObservedModeReportsOnly(t *testing.T) {
 	api.zones["Z123456"] = obs
 	api.mu.Unlock()
 
-	result, err := ingress.Object[restate.Void, types.ReconcileResult](client, ServiceName, key, "Reconcile").Request(t.Context(), restate.Void{})
+	result, err := ingress.Object[types.ReconcileRequest, types.ReconcileResult](client, ServiceName, key, "Reconcile").Request(t.Context(), types.ReconcileRequest{})
 	require.NoError(t, err)
 	assert.True(t, result.Drift)
 	assert.False(t, result.Correcting)

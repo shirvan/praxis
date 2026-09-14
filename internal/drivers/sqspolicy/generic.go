@@ -101,9 +101,10 @@ func (o *genericOperations) Create(ctx restate.ObjectContext, desired SQSQueuePo
 	_, err = drivers.RunAWS(ctx, func(rc restate.RunContext) (restate.Void, error) {
 		return restate.Void{}, api.SetQueuePolicy(rc, queueURL, desired.Policy)
 	}, classifyPolicyMutation)
-	return kernel.CreateResult[SQSQueuePolicyOutputs]{SeedOutputs: SQSQueuePolicyOutputs{
-		QueueUrl: queueURL, QueueName: desired.QueueName,
-	}}, err
+	return kernel.CreateResult[SQSQueuePolicyOutputs]{Created: err == nil,
+		SeedOutputs: SQSQueuePolicyOutputs{
+			QueueUrl: queueURL, QueueName: desired.QueueName,
+		}}, err
 }
 
 func (o *genericOperations) Converge(ctx restate.ObjectContext, desired SQSQueuePolicySpec, observed ObservedState, currentOutputs SQSQueuePolicyOutputs) (SQSQueuePolicyOutputs, error) {

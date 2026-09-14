@@ -97,9 +97,10 @@ func (o *genericOperations) Create(ctx restate.ObjectContext, desired SNSSubscri
 	arn, err := drivers.RunAWS(ctx, func(rc restate.RunContext) (string, error) {
 		return api.Subscribe(rc, desired)
 	}, classifySubscriptionMutation)
-	return kernel.CreateResult[SNSSubscriptionOutputs]{SeedOutputs: SNSSubscriptionOutputs{
-		SubscriptionArn: arn, TopicArn: desired.TopicArn, Protocol: desired.Protocol, Endpoint: desired.Endpoint,
-	}}, err
+	return kernel.CreateResult[SNSSubscriptionOutputs]{Created: err == nil,
+		SeedOutputs: SNSSubscriptionOutputs{
+			SubscriptionArn: arn, TopicArn: desired.TopicArn, Protocol: desired.Protocol, Endpoint: desired.Endpoint,
+		}}, err
 }
 
 func (o *genericOperations) Converge(ctx restate.ObjectContext, desired SNSSubscriptionSpec, observed ObservedState, currentOutputs SNSSubscriptionOutputs) (SNSSubscriptionOutputs, error) {

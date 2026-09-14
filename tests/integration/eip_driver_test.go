@@ -156,7 +156,7 @@ func TestEIPReconcile_DetectsAndFixesTagDrift(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	result, err := ingress.Object[restate.Void, types.ReconcileResult](client, "ElasticIP", key, "Reconcile").Request(t.Context(), restate.Void{})
+	result, err := ingress.Object[types.ReconcileRequest, types.ReconcileResult](client, "ElasticIP", key, "Reconcile").Request(t.Context(), types.ReconcileRequest{})
 	require.NoError(t, err)
 	assert.True(t, result.Drift)
 	assert.True(t, result.Correcting)
@@ -187,7 +187,7 @@ func TestEIPReconcile_EmitsExternalDeleteEvent(t *testing.T) {
 	_, err = ec2Client.ReleaseAddress(context.Background(), &ec2sdk.ReleaseAddressInput{AllocationId: aws.String(out.AllocationId)})
 	require.NoError(t, err)
 
-	result, err := ingress.Object[restate.Void, types.ReconcileResult](client, "ElasticIP", key, "Reconcile").Request(t.Context(), restate.Void{})
+	result, err := ingress.Object[types.ReconcileRequest, types.ReconcileResult](client, "ElasticIP", key, "Reconcile").Request(t.Context(), types.ReconcileRequest{})
 	require.NoError(t, err)
 	assert.Contains(t, result.Error, "deleted externally")
 	assert.Contains(t, pollDriftEventTypes(t, client, streamKey, orchestrator.EventTypeDriftExternalDelete), orchestrator.EventTypeDriftExternalDelete)

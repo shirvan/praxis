@@ -192,7 +192,7 @@ func TestNACLReconcile_RuleDrift(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	result, err := ingress.Object[restate.Void, types.ReconcileResult](client, nacl.ServiceName, key, "Reconcile").Request(t.Context(), restate.Void{})
+	result, err := ingress.Object[types.ReconcileRequest, types.ReconcileResult](client, nacl.ServiceName, key, "Reconcile").Request(t.Context(), types.ReconcileRequest{})
 	require.NoError(t, err)
 	assert.True(t, result.Drift)
 	assert.True(t, result.Correcting)
@@ -350,7 +350,7 @@ func TestNACLReconcile_AssociationDrift(t *testing.T) {
 	require.NoError(t, err)
 
 	// Reconcile should detect and correct drift
-	result, err := ingress.Object[restate.Void, types.ReconcileResult](client, nacl.ServiceName, key, "Reconcile").Request(t.Context(), restate.Void{})
+	result, err := ingress.Object[types.ReconcileRequest, types.ReconcileResult](client, nacl.ServiceName, key, "Reconcile").Request(t.Context(), types.ReconcileRequest{})
 	require.NoError(t, err)
 	assert.True(t, result.Drift)
 	assert.True(t, result.Correcting)

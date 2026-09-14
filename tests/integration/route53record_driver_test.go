@@ -242,9 +242,9 @@ func TestRoute53RecordReconcile_DetectsTTLDrift(t *testing.T) {
 		t.Skip("Moto does not apply ChangeResourceRecordSets UPSERT TTL")
 	}
 
-	result, err := ingress.Object[restate.Void, types.ReconcileResult](
+	result, err := ingress.Object[types.ReconcileRequest, types.ReconcileResult](
 		client, route53record.ServiceName, key, "Reconcile",
-	).Request(t.Context(), restate.Void{})
+	).Request(t.Context(), types.ReconcileRequest{})
 	require.NoError(t, err)
 	assert.True(t, result.Drift, "drift should be detected")
 	assert.True(t, result.Correcting, "managed mode should correct drift")

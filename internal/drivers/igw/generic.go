@@ -104,7 +104,8 @@ func (o *genericOperations) Create(ctx restate.ObjectContext, desired IGWSpec) (
 		}
 		return api.CreateInternetGateway(rc, desired)
 	}, classifyIGWCreate)
-	return kernel.CreateResult[IGWOutputs]{SeedOutputs: IGWOutputs{InternetGatewayId: internetGatewayID}}, err
+	return kernel.CreateResult[IGWOutputs]{Created: err == nil,
+		SeedOutputs: IGWOutputs{InternetGatewayId: internetGatewayID}}, err
 }
 
 func (o *genericOperations) Converge(ctx restate.ObjectContext, desired IGWSpec, observed ObservedState, currentOutputs IGWOutputs) (IGWOutputs, error) {

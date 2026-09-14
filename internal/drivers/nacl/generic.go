@@ -97,7 +97,8 @@ func (o *genericOperations) Create(ctx restate.ObjectContext, desired NetworkACL
 		}
 		return api.CreateNetworkACL(rc, desired)
 	}, classifyCreate)
-	return kernel.CreateResult[NetworkACLOutputs]{SeedOutputs: NetworkACLOutputs{NetworkAclId: id, VpcId: desired.VpcId}}, err
+	return kernel.CreateResult[NetworkACLOutputs]{Created: err == nil,
+		SeedOutputs: NetworkACLOutputs{NetworkAclId: id, VpcId: desired.VpcId}}, err
 }
 
 func (o *genericOperations) Converge(ctx restate.ObjectContext, desired NetworkACLSpec, observed ObservedState, currentOutputs NetworkACLOutputs) (NetworkACLOutputs, error) {

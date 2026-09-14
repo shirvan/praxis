@@ -62,6 +62,7 @@ func TestHasDrift_EmptyDesiredSecurityGroupsIgnored(t *testing.T) {
 		Tags:             map[string]string{},
 	}
 	assert.False(t, ec2.HasDrift(spec, obs))
+	assert.NotEmpty(t, ec2.ComputeFieldDiffs(spec, obs), "plan visibility may include a provider default that is not actionable drift")
 }
 
 func TestHasDrift_SecurityGroupsReordered(t *testing.T) {

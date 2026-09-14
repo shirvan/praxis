@@ -334,9 +334,9 @@ func TestEC2Reconcile_EmitsDriftEvents(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	result, err := ingress.Object[restate.Void, types.ReconcileResult](
+	result, err := ingress.Object[types.ReconcileRequest, types.ReconcileResult](
 		client, "EC2Instance", key, "Reconcile",
-	).Request(t.Context(), restate.Void{})
+	).Request(t.Context(), types.ReconcileRequest{})
 	require.NoError(t, err)
 	assert.True(t, result.Drift)
 	assert.True(t, result.Correcting)
@@ -408,9 +408,9 @@ func TestEC2Reconcile_EmitsExternalDeleteEvent(t *testing.T) {
 	_, err = ec2Client.TerminateInstances(context.Background(), &ec2sdk.TerminateInstancesInput{InstanceIds: []string{outputs.InstanceId}})
 	require.NoError(t, err)
 
-	result, err := ingress.Object[restate.Void, types.ReconcileResult](
+	result, err := ingress.Object[types.ReconcileRequest, types.ReconcileResult](
 		client, "EC2Instance", key, "Reconcile",
-	).Request(t.Context(), restate.Void{})
+	).Request(t.Context(), types.ReconcileRequest{})
 	require.NoError(t, err)
 	assert.Equal(t, "EC2Instance resource was deleted externally", result.Error)
 	assert.Contains(t, pollDriftEventTypes(t, client, streamKey, orchestrator.EventTypeDriftExternalDelete), orchestrator.EventTypeDriftExternalDelete)

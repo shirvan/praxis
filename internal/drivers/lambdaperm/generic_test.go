@@ -261,7 +261,7 @@ func TestGenericLambdaPermissionConvergesReplaceOnlyDrift(t *testing.T) {
 		observed.Principal = "events.amazonaws.com"
 	})
 
-	result, err := ingress.Object[restate.Void, types.ReconcileResult](client, ServiceName, key, "Reconcile").Request(t.Context(), restate.Void{})
+	result, err := ingress.Object[types.ReconcileRequest, types.ReconcileResult](client, ServiceName, key, "Reconcile").Request(t.Context(), types.ReconcileRequest{})
 	require.NoError(t, err)
 	assert.True(t, result.Drift)
 	assert.True(t, result.Correcting)
@@ -302,7 +302,7 @@ func TestGenericLambdaPermissionExternalDeleteRequiresReplacementWithoutCreate(t
 	api.forceDelete(spec.FunctionName, spec.StatementId)
 	before := api.snapshot()
 
-	result, err := ingress.Object[restate.Void, types.ReconcileResult](client, ServiceName, key, "Reconcile").Request(t.Context(), restate.Void{})
+	result, err := ingress.Object[types.ReconcileRequest, types.ReconcileResult](client, ServiceName, key, "Reconcile").Request(t.Context(), types.ReconcileRequest{})
 	require.NoError(t, err)
 	assert.True(t, result.ReplacementRequired)
 	assert.Contains(t, result.Error, "deleted externally")

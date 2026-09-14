@@ -152,9 +152,10 @@ func (o *genericOperations) Create(ctx restate.ObjectContext, desired EBSVolumeS
 	if err == nil {
 		err = accountErr
 	}
-	return kernel.CreateResult[EBSVolumeOutputs]{SeedOutputs: EBSVolumeOutputs{
-		VolumeId: id, ARN: volumeARN(region, accountID, id), AvailabilityZone: desired.AvailabilityZone,
-	}}, err
+	return kernel.CreateResult[EBSVolumeOutputs]{Created: id != "",
+		SeedOutputs: EBSVolumeOutputs{
+			VolumeId: id, ARN: volumeARN(region, accountID, id), AvailabilityZone: desired.AvailabilityZone,
+		}}, err
 }
 
 func (o *genericOperations) Converge(ctx restate.ObjectContext, desired EBSVolumeSpec, observed ObservedState, currentOutputs EBSVolumeOutputs) (EBSVolumeOutputs, error) {

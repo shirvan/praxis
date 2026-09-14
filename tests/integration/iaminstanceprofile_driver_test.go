@@ -223,7 +223,7 @@ func TestIAMInstanceProfileReconcile_DetectsRoleDrift(t *testing.T) {
 	_, err = iamClient.RemoveRoleFromInstanceProfile(context.Background(), &iamsdk.RemoveRoleFromInstanceProfileInput{InstanceProfileName: aws.String(profileName), RoleName: aws.String(roleName)})
 	require.NoError(t, err)
 
-	result, err := ingress.Object[restate.Void, types.ReconcileResult](client, iaminstanceprofile.ServiceName, profileName, "Reconcile").Request(t.Context(), restate.Void{})
+	result, err := ingress.Object[types.ReconcileRequest, types.ReconcileResult](client, iaminstanceprofile.ServiceName, profileName, "Reconcile").Request(t.Context(), types.ReconcileRequest{})
 	require.NoError(t, err)
 	assert.True(t, result.Drift)
 	assert.True(t, result.Correcting)

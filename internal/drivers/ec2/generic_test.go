@@ -378,6 +378,28 @@ func TestGenericEC2WaiterRetriesWithoutLaunchingSecondInstance(t *testing.T) {
 	assert.Len(t, api.tokens()[0], 64, "RunInstances must receive a bounded idempotency token")
 }
 
+type terminalWaitEC2API struct{ *statefulEC2API }
+
+func (f *terminalWaitEC2API) WaitUntilRunning(context.Context, string) error {
+	return &smithy.GenericAPIError{Code: "AccessDenied", Message: "permission revoked after RunInstances"}
+}
+
+func TestGenericEC2DeleteAfterTerminalPostCreateFailureUsesSeedIdentity(t *testing.T) {
+	api := &terminalWaitEC2API{statefulEC2API: &statefulEC2API{}}
+	key := "us-east-1~terminal-post-create"
+	client := setupGenericEC2(t, api)
+	_, err := ingress.Object[types.ProvisionRequest, EC2InstanceOutputs](client, ServiceName, key, "Provision").Request(t.Context(), drivertest.ProvisionRequest(t, genericEC2Spec(key)))
+	require.Error(t, err)
+	require.NotEmpty(t, api.current().InstanceId, "RunInstances completed before the terminal waiter failure")
+
+	outputs, err := ingress.Object[restate.Void, EC2InstanceOutputs](client, ServiceName, key, "GetOutputs").Request(t.Context(), restate.Void{})
+	require.NoError(t, err)
+	assert.Equal(t, "i-created", outputs.InstanceId)
+	_, err = ingress.Object[restate.Void, restate.Void](client, ServiceName, key, "Delete").Request(t.Context(), restate.Void{})
+	require.NoError(t, err)
+	assert.Empty(t, api.current().InstanceId, "Delete must use the persisted seed identity")
+}
+
 func TestGenericEC2ManagedReconcileConvergesIndependentProviderDrift(t *testing.T) {
 	api := &statefulEC2API{}
 	key := "us-east-1~drift"
@@ -387,7 +409,7 @@ func TestGenericEC2ManagedReconcileConvergesIndependentProviderDrift(t *testing.
 	require.NoError(t, err)
 	api.injectDrift()
 
-	result, err := ingress.Object[restate.Void, types.ReconcileResult](client, ServiceName, key, "Reconcile").Request(t.Context(), restate.Void{})
+	result, err := ingress.Object[types.ReconcileRequest, types.ReconcileResult](client, ServiceName, key, "Reconcile").Request(t.Context(), types.ReconcileRequest{})
 	require.NoError(t, err)
 	assert.True(t, result.Drift)
 	assert.True(t, result.Correcting)
@@ -434,7 +456,7 @@ func TestGenericEC2ExternalTerminationRequiresCoreReplacement(t *testing.T) {
 	require.NoError(t, err)
 	api.terminateExternally()
 
-	result, err := ingress.Object[restate.Void, types.ReconcileResult](client, ServiceName, key, "Reconcile").Request(t.Context(), restate.Void{})
+	result, err := ingress.Object[types.ReconcileRequest, types.ReconcileResult](client, ServiceName, key, "Reconcile").Request(t.Context(), types.ReconcileRequest{})
 	require.NoError(t, err)
 	assert.True(t, result.ReplacementRequired)
 	assert.Contains(t, result.Error, "deleted externally")

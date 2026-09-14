@@ -179,7 +179,7 @@ func TestIAMPolicyReconcile_DetectsAndFixesDrift(t *testing.T) {
 	_, err = iamClient.CreatePolicyVersion(context.Background(), &iamsdk.CreatePolicyVersionInput{PolicyArn: &outputs.Arn, PolicyDocument: &doc, SetAsDefault: true})
 	require.NoError(t, err)
 
-	result, err := ingress.Object[restate.Void, types.ReconcileResult](client, iampolicy.ServiceName, name, "Reconcile").Request(t.Context(), restate.Void{})
+	result, err := ingress.Object[types.ReconcileRequest, types.ReconcileResult](client, iampolicy.ServiceName, name, "Reconcile").Request(t.Context(), types.ReconcileRequest{})
 	require.NoError(t, err)
 	assert.True(t, result.Drift)
 	assert.True(t, result.Correcting)

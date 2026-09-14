@@ -214,7 +214,7 @@ func TestGenericECSConvergesCompositeDrift(t *testing.T) {
 		obs.CapacityProviders = nil
 		obs.Tags["env"] = "stale"
 	})
-	result, err := ingress.Object[restate.Void, types.ReconcileResult](c, ServiceName, key, "Reconcile").Request(t.Context(), restate.Void{})
+	result, err := ingress.Object[types.ReconcileRequest, types.ReconcileResult](c, ServiceName, key, "Reconcile").Request(t.Context(), types.ReconcileRequest{})
 	require.NoError(t, err)
 	assert.True(t, result.Drift)
 	assert.True(t, result.Correcting)
@@ -242,7 +242,7 @@ func TestGenericECSExternalDeleteRequiresReplacement(t *testing.T) {
 	provisionECS(t, c, key, spec)
 	api.remove("gone")
 	before := api.snapshot()
-	result, err := ingress.Object[restate.Void, types.ReconcileResult](c, ServiceName, key, "Reconcile").Request(t.Context(), restate.Void{})
+	result, err := ingress.Object[types.ReconcileRequest, types.ReconcileResult](c, ServiceName, key, "Reconcile").Request(t.Context(), types.ReconcileRequest{})
 	require.NoError(t, err)
 	assert.True(t, result.ReplacementRequired)
 	assert.Equal(t, before.Creates, api.snapshot().Creates)

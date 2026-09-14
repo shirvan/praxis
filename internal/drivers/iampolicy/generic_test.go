@@ -299,7 +299,7 @@ func TestGenericIAMPolicyReconcileCorrectsExternallyChangedDefaultVersion(t *tes
 	provisionPolicy(t, client, spec)
 	api.forceExternalDefault(policyDocument("Deny", "s3:DeleteObject"))
 
-	result, err := ingress.Object[restate.Void, types.ReconcileResult](client, ServiceName, spec.PolicyName, "Reconcile").Request(t.Context(), restate.Void{})
+	result, err := ingress.Object[types.ReconcileRequest, types.ReconcileResult](client, ServiceName, spec.PolicyName, "Reconcile").Request(t.Context(), types.ReconcileRequest{})
 	require.NoError(t, err)
 	assert.True(t, result.Drift)
 	assert.True(t, result.Correcting)

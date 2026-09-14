@@ -328,9 +328,9 @@ func TestVPCReconcile_DetectsDrift(t *testing.T) {
 	require.NoError(t, err)
 
 	// Trigger reconcile
-	result, err := ingress.Object[restate.Void, types.ReconcileResult](
+	result, err := ingress.Object[types.ReconcileRequest, types.ReconcileResult](
 		client, "VPC", key, "Reconcile",
-	).Request(t.Context(), restate.Void{})
+	).Request(t.Context(), types.ReconcileRequest{})
 	require.NoError(t, err)
 	assert.True(t, result.Drift, "drift should be detected")
 	assert.True(t, result.Correcting, "managed mode should correct drift")
@@ -371,9 +371,9 @@ func TestVPCReconcile_EmitsExternalDeleteEvent(t *testing.T) {
 	_, err = ec2Client.DeleteVpc(context.Background(), &ec2sdk.DeleteVpcInput{VpcId: aws.String(outputs.VpcId)})
 	require.NoError(t, err)
 
-	result, err := ingress.Object[restate.Void, types.ReconcileResult](
+	result, err := ingress.Object[types.ReconcileRequest, types.ReconcileResult](
 		client, "VPC", key, "Reconcile",
-	).Request(t.Context(), restate.Void{})
+	).Request(t.Context(), types.ReconcileRequest{})
 	require.NoError(t, err)
 	assert.Contains(t, result.Error, "deleted externally")
 

@@ -32,6 +32,15 @@ func selectProvisionResponse[O any](committed O, createOnly *O) O {
 	return committed
 }
 
+func (d *Driver[S, O, Obs]) persistObservedIdentity(ctx restate.ObjectContext, state *State[S, O, Obs], desired S, observed Obs, seed O) {
+	state.Observed = observed
+	state.Outputs = d.descriptor.OutputsFromObserved(observed, seed)
+	if d.descriptor.OwnershipFromObserved != nil && d.descriptor.OwnershipFromObserved(desired, observed, state.Outputs) {
+		state.Managed = true
+	}
+	restate.Set(ctx, drivers.StateKey, *state)
+}
+
 func (d *Driver[S, O, Obs]) readiness(observed Obs) (ReadinessResult, error) {
 	if !d.descriptor.Capabilities.Readiness {
 		return ReadinessResult{Phase: ReadinessReady}, nil
@@ -128,14 +137,28 @@ func (d *Driver[S, O, Obs]) Provision(ctx restate.ObjectContext, request types.P
 	var createOnlyResponse *O
 	if !observation.Exists {
 		created, createErr := d.descriptor.Operations.Create(ctx, desired)
+		seed = created.SeedOutputs
+		createOnlyResponse = created.CreateOnlyResponse
+		// Keep Create diagnostics even after a provider error. Only explicit
+		// creation evidence may authorize a later Delete: seeds can include
+		// requested names or parent IDs when Create was rejected.
+		state.Outputs = seed
+		if created.Created {
+			state.Managed = true
+		}
+		restate.Set(ctx, drivers.StateKey, state)
 		if createErr != nil {
 			markError(&state, createErr, types.ReasonProvisionFailed, now)
 			restate.Set(ctx, drivers.StateKey, state)
 			return zero, createErr
 		}
-		seed = created.SeedOutputs
-		createOnlyResponse = created.CreateOnlyResponse
 		observation, err = d.descriptor.Operations.Observe(ctx, desired, seed)
+	}
+	if err == nil && observation.Exists {
+		// Preserve the identity from a verified read before any late-init or
+		// mutation hook can fail. Ownership is elevated only by an explicit
+		// descriptor verifier or a creation seed.
+		d.persistObservedIdentity(ctx, &state, desired, observation.Value, seed)
 	}
 	if err == nil && observation.Exists && d.descriptor.Capabilities.LateInitialization {
 		var changed bool
@@ -149,17 +172,25 @@ func (d *Driver[S, O, Obs]) Provision(ctx restate.ObjectContext, request types.P
 	}
 	if err == nil && observation.Exists && existedBeforeCreate && hasPreviousDesired {
 		if changeOperations, ok := d.descriptor.Operations.(ProvisionChangeOperations[S, O, Obs]); ok {
-			var committed O
-			committed, err = changeOperations.ConvergeProvisionChange(ctx, previousDesired, desired, observation.Value, seed)
-			if err == nil {
-				seed = committed
-				observation, err = d.descriptor.Operations.Observe(ctx, desired, seed)
+			correctionDesired, correctionErr := desiredWithIgnoredPrevious(d.ServiceName(), previousDesired, desired, state.IgnoreChanges)
+			if correctionErr == nil {
+				correctionDesired, _, correctionErr = correctionSpec(d.descriptor, correctionDesired, observation.Value, state.IgnoreChanges)
+			}
+			if correctionErr != nil {
+				err = restate.TerminalError(correctionErr, 500)
 			} else {
-				// A failed previous/current comparison rejects the new contract.
-				// Keep GetInputs anchored to the last accepted generation instead
-				// of persisting an immutable or write-only change that never
-				// reached the provider.
-				state.Desired = previousDesired
+				var committed O
+				committed, err = changeOperations.ConvergeProvisionChange(ctx, previousDesired, correctionDesired, observation.Value, seed)
+				if err == nil {
+					seed = committed
+					observation, err = d.descriptor.Operations.Observe(ctx, desired, seed)
+				} else {
+					// A failed previous/current comparison rejects the new contract.
+					// Keep GetInputs anchored to the last accepted generation instead
+					// of persisting an immutable or write-only change that never
+					// reached the provider.
+					state.Desired = previousDesired
+				}
 			}
 		}
 	}
@@ -190,8 +221,14 @@ func (d *Driver[S, O, Obs]) Provision(ctx restate.ObjectContext, request types.P
 		return zero, err
 	}
 	if readiness.Phase == ReadinessPending && d.descriptor.Capabilities.ConvergeWhilePending {
+		correctionDesired, _, correctionErr := correctionSpec(d.descriptor, desired, observation.Value, state.IgnoreChanges)
+		if correctionErr != nil {
+			markError(&state, restate.TerminalError(correctionErr, 500), types.ReasonProvisionFailed, now)
+			restate.Set(ctx, drivers.StateKey, state)
+			return zero, restate.TerminalError(correctionErr, 500)
+		}
 		var committed O
-		committed, err = d.descriptor.Operations.Converge(ctx, desired, observation.Value, seed)
+		committed, err = d.descriptor.Operations.Converge(ctx, correctionDesired, observation.Value, seed)
 		if err == nil {
 			seed = committed
 			observation, err = d.descriptor.Operations.Observe(ctx, desired, seed)
@@ -226,14 +263,19 @@ func (d *Driver[S, O, Obs]) Provision(ctx restate.ObjectContext, request types.P
 	if readiness.Phase == ReadinessPending {
 		state.Observed = observation.Value
 		state.Outputs = d.descriptor.OutputsFromObserved(observation.Value, seed)
+		state.Managed = true
 		markAwaitingReadiness(&state, readiness.Message, now)
 		restate.Set(ctx, drivers.StateKey, state)
 		d.scheduleReconcile(ctx, &state)
 		return selectProvisionResponse(state.Outputs, createOnlyResponse), nil
 	}
-	if d.descriptor.HasDrift(desired, observation.Value) {
+	correctionDesired, drift, correctionErr := correctionSpec(d.descriptor, desired, observation.Value, state.IgnoreChanges)
+	if correctionErr != nil {
+		err = restate.TerminalError(correctionErr, 500)
+	}
+	if err == nil && drift {
 		var committed O
-		committed, err = d.descriptor.Operations.Converge(ctx, desired, observation.Value, seed)
+		committed, err = d.descriptor.Operations.Converge(ctx, correctionDesired, observation.Value, seed)
 		if err == nil {
 			seed = committed
 			observation, err = d.descriptor.Operations.Observe(ctx, desired, seed)
@@ -268,6 +310,7 @@ func (d *Driver[S, O, Obs]) Provision(ctx restate.ObjectContext, request types.P
 	if readiness.Phase == ReadinessPending {
 		state.Observed = observation.Value
 		state.Outputs = d.descriptor.OutputsFromObserved(observation.Value, seed)
+		state.Managed = true
 		markAwaitingReadiness(&state, readiness.Message, now)
 		restate.Set(ctx, drivers.StateKey, state)
 		d.scheduleReconcile(ctx, &state)
@@ -276,6 +319,7 @@ func (d *Driver[S, O, Obs]) Provision(ctx restate.ObjectContext, request types.P
 
 	state.Observed = observation.Value
 	state.Outputs = d.descriptor.OutputsFromObserved(observation.Value, seed)
+	state.Managed = true
 	markReady(&state, now)
 	restate.Set(ctx, drivers.StateKey, state)
 	d.scheduleReconcile(ctx, &state)
@@ -356,6 +400,7 @@ func (d *Driver[S, O, Obs]) Import(ctx restate.ObjectContext, ref types.ImportRe
 	state.Desired = desired
 	state.Observed = observation.Value
 	state.Outputs = d.descriptor.OutputsFromObserved(observation.Value, state.Outputs)
+	state.Managed = true
 	if d.descriptor.Capabilities.LateInitialization {
 		setCondition(&state, types.ConditionInitialized, types.ConditionTrue, types.ReasonLateInitialized, "imported provider values were adopted as desired state", now)
 	}
@@ -399,14 +444,20 @@ func (d *Driver[S, O, Obs]) Delete(ctx restate.ObjectContext) error {
 	if err != nil {
 		return err
 	}
+	if !state.Managed {
+		d.cancelScheduledReconcile(ctx, &state)
+		restate.Set(ctx, drivers.StateKey, tombstone[S, O, Obs](state.Generation, now))
+		return nil
+	}
 	if state.Status == types.StatusPending && !d.descriptor.Capabilities.Readiness {
+		d.cancelScheduledReconcile(ctx, &state)
 		restate.Set(ctx, drivers.StateKey, tombstone[S, O, Obs](state.Generation, now))
 		return nil
 	}
 
 	state.Status = types.StatusDeleting
 	state.Error = ""
-	state.ReconcileScheduled = false
+	d.cancelScheduledReconcile(ctx, &state)
 	setCondition(&state, types.ConditionReady, types.ConditionFalse, types.ReasonDeleting, "deletion in progress", now)
 	restate.Set(ctx, drivers.StateKey, state)
 	if err := d.descriptor.Operations.Delete(ctx, state.Desired, state.Outputs); err != nil {
@@ -418,12 +469,20 @@ func (d *Driver[S, O, Obs]) Delete(ctx restate.ObjectContext) error {
 	return nil
 }
 
-func (d *Driver[S, O, Obs]) Reconcile(ctx restate.ObjectContext) (types.ReconcileResult, error) {
+func (d *Driver[S, O, Obs]) Reconcile(ctx restate.ObjectContext, request types.ReconcileRequest) (types.ReconcileResult, error) {
 	state, err := loadState[S, O, Obs](ctx)
 	if err != nil {
 		return types.ReconcileResult{}, err
 	}
+	if request.Scheduled {
+		if ctx.Request().ID != state.ReconcileInvocation {
+			return types.ReconcileResult{}, nil
+		}
+	} else {
+		d.cancelScheduledReconcile(ctx, &state)
+	}
 	state.ReconcileScheduled = false
+	state.ReconcileInvocation = ""
 	pendingReadiness := state.Status == types.StatusPending && d.descriptor.Capabilities.Readiness
 	if state.Status != types.StatusReady && state.Status != types.StatusError && !pendingReadiness {
 		restate.Set(ctx, drivers.StateKey, state)
@@ -489,7 +548,11 @@ func (d *Driver[S, O, Obs]) Reconcile(ctx restate.ObjectContext) (types.Reconcil
 	if state.Status != types.StatusError && readiness.Phase == ReadinessPending &&
 		state.Mode == types.ModeManaged && state.Reconcile == types.ReconcileModeAuto && d.descriptor.Capabilities.ConvergeWhilePending {
 		correctingPending = true
-		committed, convergeErr := d.descriptor.Operations.Converge(ctx, state.Desired, observation.Value, state.Outputs)
+		correctionDesired, _, correctionErr := correctionSpec(d.descriptor, state.Desired, observation.Value, state.IgnoreChanges)
+		if correctionErr != nil {
+			return d.correctionFailure(ctx, &state, restate.TerminalError(correctionErr, 500), now, types.ReconcileResult{Correcting: true})
+		}
+		committed, convergeErr := d.descriptor.Operations.Converge(ctx, correctionDesired, observation.Value, state.Outputs)
 		if convergeErr != nil {
 			return d.correctionFailure(ctx, &state, convergeErr, now, types.ReconcileResult{Correcting: true})
 		}
@@ -523,7 +586,7 @@ func (d *Driver[S, O, Obs]) Reconcile(ctx restate.ObjectContext) (types.Reconcil
 	if pendingReadiness && readiness.Phase == ReadinessReady {
 		markReady(&state, now)
 	}
-	drift, driftErr := actionableDrift(d.descriptor, state.Desired, observation.Value, state.IgnoreChanges)
+	correctionDesired, drift, driftErr := correctionSpec(d.descriptor, state.Desired, observation.Value, state.IgnoreChanges)
 	if driftErr != nil {
 		setCondition(&state, types.ConditionHealthy, types.ConditionUnknown, types.ReasonRetrying, driftErr.Error(), now)
 		restate.Set(ctx, drivers.StateKey, state)
@@ -554,7 +617,7 @@ func (d *Driver[S, O, Obs]) Reconcile(ctx restate.ObjectContext) (types.Reconcil
 		return types.ReconcileResult{Drift: drift, Correcting: correctingPending, Conditions: state.Conditions}, nil
 	}
 	drivers.ReportDriftEvent(ctx, d.ServiceName(), eventing.DriftEventDetected, "")
-	committed, err := d.descriptor.Operations.Converge(ctx, state.Desired, observation.Value, state.Outputs)
+	committed, err := d.descriptor.Operations.Converge(ctx, correctionDesired, observation.Value, state.Outputs)
 	if err != nil {
 		return d.correctionFailure(ctx, &state, err, now, types.ReconcileResult{Drift: true, Correcting: true})
 	}
@@ -607,8 +670,20 @@ func (d *Driver[S, O, Obs]) GetInputs(ctx restate.ObjectSharedContext) (S, error
 }
 
 func (d *Driver[S, O, Obs]) ClearState(ctx restate.ObjectContext) error {
+	state, err := restate.Get[*State[S, O, Obs]](ctx, drivers.StateKey)
+	if err == nil && state != nil && state.ReconcileInvocation != "" {
+		restate.CancelInvocation(ctx, state.ReconcileInvocation)
+	}
 	drivers.ClearAllState(ctx)
 	return nil
+}
+
+func (d *Driver[S, O, Obs]) cancelScheduledReconcile(ctx restate.ObjectContext, state *State[S, O, Obs]) {
+	if state.ReconcileInvocation != "" {
+		restate.CancelInvocation(ctx, state.ReconcileInvocation)
+	}
+	state.ReconcileScheduled = false
+	state.ReconcileInvocation = ""
 }
 
 func (d *Driver[S, O, Obs]) scheduleReconcile(ctx restate.ObjectContext, state *State[S, O, Obs]) {
@@ -616,9 +691,10 @@ func (d *Driver[S, O, Obs]) scheduleReconcile(ctx restate.ObjectContext, state *
 		return
 	}
 	state.ReconcileScheduled = true
-	restate.Set(ctx, drivers.StateKey, *state)
-	restate.ObjectSend(ctx, d.ServiceName(), restate.Key(ctx), "Reconcile").Send(
-		restate.Void{},
+	invocation := restate.ObjectSend(ctx, d.ServiceName(), restate.Key(ctx), "Reconcile").Send(
+		types.ReconcileRequest{Scheduled: true},
 		restate.WithDelay(drivers.ReconcileDelayFor(d.ServiceName(), restate.Key(ctx))),
 	)
+	state.ReconcileInvocation = invocation.GetInvocationId()
+	restate.Set(ctx, drivers.StateKey, *state)
 }

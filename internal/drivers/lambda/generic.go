@@ -63,6 +63,9 @@ func newGenericLambdaFunctionDriverWithFactory(auth authservice.AuthClient, fact
 		OutputsFromObserved: func(observed ObservedState, _ LambdaFunctionOutputs) LambdaFunctionOutputs {
 			return outputsFromObserved(observed)
 		},
+		OwnershipFromObserved: func(desired LambdaFunctionSpec, observed ObservedState, _ LambdaFunctionOutputs) bool {
+			return desired.ManagedKey != "" && observed.Tags["praxis:managed-key"] == desired.ManagedKey
+		},
 		FieldDiffs: ComputeFieldDiffs,
 		HasDrift:   HasDrift,
 		CheckReadiness: func(observed ObservedState) kernel.ReadinessResult {
@@ -117,7 +120,8 @@ func (o *genericOperations) Create(ctx restate.ObjectContext, desired LambdaFunc
 		}
 		return api.CreateFunction(rc, desired)
 	}, classifyLambdaMutation)
-	return kernel.CreateResult[LambdaFunctionOutputs]{SeedOutputs: LambdaFunctionOutputs{FunctionArn: arn, FunctionName: desired.FunctionName}}, err
+	return kernel.CreateResult[LambdaFunctionOutputs]{Created: err == nil,
+		SeedOutputs: LambdaFunctionOutputs{FunctionArn: arn, FunctionName: desired.FunctionName}}, err
 }
 
 func (o *genericOperations) ConvergeProvisionChange(ctx restate.ObjectContext, previous, next LambdaFunctionSpec, observed ObservedState, currentOutputs LambdaFunctionOutputs) (LambdaFunctionOutputs, error) {

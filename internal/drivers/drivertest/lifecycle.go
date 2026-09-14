@@ -142,9 +142,9 @@ func RunCoreLifecycle[Spec, Outputs any](t *testing.T, fixture CoreLifecycleFixt
 	assert.Equal(t, types.StatusDeleted, getStatus(t, fixture).Status)
 
 	beforeReconcile := fixture.Snapshot()
-	result, err := ingress.Object[restate.Void, types.ReconcileResult](
+	result, err := ingress.Object[types.ReconcileRequest, types.ReconcileResult](
 		fixture.Client, fixture.ServiceName, fixture.Key, "Reconcile",
-	).Request(t.Context(), restate.Void{})
+	).Request(t.Context(), types.ReconcileRequest{})
 	require.NoError(t, err)
 	assert.Equal(t, types.ReconcileResult{}, result)
 	assert.Equal(t, beforeReconcile, fixture.Snapshot(), "Reconcile must not inspect or mutate a deleted provider resource")
@@ -197,9 +197,9 @@ func RunObservedImportLifecycle[Outputs any](t *testing.T, fixture ObservedImpor
 	assert.Equal(t, types.ModeObserved, status.Mode)
 
 	beforeReconcile := fixture.Snapshot()
-	result, err := ingress.Object[restate.Void, types.ReconcileResult](
+	result, err := ingress.Object[types.ReconcileRequest, types.ReconcileResult](
 		fixture.Client, fixture.ServiceName, fixture.Key, "Reconcile",
-	).Request(t.Context(), restate.Void{})
+	).Request(t.Context(), types.ReconcileRequest{})
 	require.NoError(t, err)
 	afterReconcile := fixture.Snapshot()
 	assert.False(t, result.Drift, "immediate Reconcile after Import must not report phantom drift")

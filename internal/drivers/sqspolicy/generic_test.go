@@ -259,7 +259,7 @@ func TestGenericSQSQueuePolicyManagedReconcileCorrectsOnlyPolicy(t *testing.T) {
 	api.otherAttrs["VisibilityTimeout"] = "90"
 	api.mu.Unlock()
 
-	result, err := ingress.Object[restate.Void, types.ReconcileResult](client, ServiceName, managedPolicyKey, "Reconcile").Request(t.Context(), restate.Void{})
+	result, err := ingress.Object[types.ReconcileRequest, types.ReconcileResult](client, ServiceName, managedPolicyKey, "Reconcile").Request(t.Context(), types.ReconcileRequest{})
 	require.NoError(t, err)
 	assert.True(t, result.Drift)
 	assert.True(t, result.Correcting)
@@ -278,7 +278,7 @@ func TestGenericSQSQueuePolicyExternalRemovalRequiresReplacementWithoutWrite(t *
 	api.mu.Unlock()
 	before := api.current()
 
-	result, err := ingress.Object[restate.Void, types.ReconcileResult](client, ServiceName, managedPolicyKey, "Reconcile").Request(t.Context(), restate.Void{})
+	result, err := ingress.Object[types.ReconcileRequest, types.ReconcileResult](client, ServiceName, managedPolicyKey, "Reconcile").Request(t.Context(), types.ReconcileRequest{})
 	require.NoError(t, err)
 	assert.True(t, result.ReplacementRequired)
 	assert.Contains(t, result.Error, "deleted externally")

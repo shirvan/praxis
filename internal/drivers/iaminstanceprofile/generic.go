@@ -96,7 +96,8 @@ func (o *kernelOperations) Create(ctx restate.ObjectContext, desired IAMInstance
 			Arn: arn, InstanceProfileId: profileID, InstanceProfileName: desired.InstanceProfileName,
 		}, runErr
 	}, classifyMutation)
-	return kernel.CreateResult[IAMInstanceProfileOutputs]{SeedOutputs: outputs}, err
+	return kernel.CreateResult[IAMInstanceProfileOutputs]{Created: err == nil,
+		SeedOutputs: outputs}, err
 }
 
 func (o *kernelOperations) Converge(ctx restate.ObjectContext, desired IAMInstanceProfileSpec, observed ObservedState, currentOutputs IAMInstanceProfileOutputs) (IAMInstanceProfileOutputs, error) {

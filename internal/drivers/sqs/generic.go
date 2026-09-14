@@ -131,9 +131,10 @@ func (o *genericOperations) Create(ctx restate.ObjectContext, desired SQSQueueSp
 		// atomically so observe-before-create can recover an ambiguous response.
 		return api.CreateQueue(rc, desired)
 	}, classifyQueueMutation)
-	return kernel.CreateResult[SQSQueueOutputs]{SeedOutputs: SQSQueueOutputs{
-		QueueUrl: queueURL, QueueName: desired.QueueName,
-	}}, err
+	return kernel.CreateResult[SQSQueueOutputs]{Created: err == nil,
+		SeedOutputs: SQSQueueOutputs{
+			QueueUrl: queueURL, QueueName: desired.QueueName,
+		}}, err
 }
 
 func (o *genericOperations) Converge(ctx restate.ObjectContext, desired SQSQueueSpec, observed ObservedState, currentOutputs SQSQueueOutputs) (SQSQueueOutputs, error) {

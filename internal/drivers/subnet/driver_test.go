@@ -628,7 +628,7 @@ func TestReconcile_DetectsMapPublicIpDrift(t *testing.T) {
 	api.observed[outputs.SubnetId] = obs
 	api.mu.Unlock()
 
-	result, err := ingress.Object[restate.Void, types.ReconcileResult](client, ServiceName, key, "Reconcile").Request(t.Context(), restate.Void{})
+	result, err := ingress.Object[types.ReconcileRequest, types.ReconcileResult](client, ServiceName, key, "Reconcile").Request(t.Context(), types.ReconcileRequest{})
 	require.NoError(t, err)
 	assert.True(t, result.Drift)
 	assert.True(t, result.Correcting)
@@ -662,7 +662,7 @@ func TestReconcile_ObservedModeReportsOnly(t *testing.T) {
 	api.observed["subnet-import"] = obs
 	api.mu.Unlock()
 
-	result, err := ingress.Object[restate.Void, types.ReconcileResult](client, ServiceName, key, "Reconcile").Request(t.Context(), restate.Void{})
+	result, err := ingress.Object[types.ReconcileRequest, types.ReconcileResult](client, ServiceName, key, "Reconcile").Request(t.Context(), types.ReconcileRequest{})
 	require.NoError(t, err)
 	assert.True(t, result.Drift)
 	assert.False(t, result.Correcting)
@@ -682,7 +682,7 @@ func TestReconcile_EmitsExternalDeleteEvent(t *testing.T) {
 	delete(api.observed, outputs.SubnetId)
 	api.mu.Unlock()
 
-	result, err := ingress.Object[restate.Void, types.ReconcileResult](client, ServiceName, key, "Reconcile").Request(t.Context(), restate.Void{})
+	result, err := ingress.Object[types.ReconcileRequest, types.ReconcileResult](client, ServiceName, key, "Reconcile").Request(t.Context(), types.ReconcileRequest{})
 	require.NoError(t, err)
 	assert.Contains(t, result.Error, "deleted externally")
 	assert.True(t, result.ReplacementRequired)

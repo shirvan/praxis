@@ -94,6 +94,7 @@ func (o *genericCertificateOperations) Create(ctx restate.ObjectContext, desired
 		return api.RequestCertificate(rc, desired)
 	}, classifyCertificateMutation)
 	return kernel.CreateResult[ACMCertificateOutputs]{
+		Created:     err == nil,
 		SeedOutputs: ACMCertificateOutputs{CertificateArn: certificateArn},
 	}, err
 }

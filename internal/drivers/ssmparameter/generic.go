@@ -100,6 +100,7 @@ func (o *kernelOperations) Create(ctx restate.ObjectContext, desired SSMParamete
 		return api.PutParameter(rc, desired, false)
 	}, classifyMutation)
 	return kernel.CreateResult[SSMParameterOutputs]{
+		Created:     err == nil,
 		SeedOutputs: SSMParameterOutputs{ParameterName: desired.ParameterName, Version: version},
 	}, err
 }

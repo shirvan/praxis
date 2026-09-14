@@ -156,9 +156,9 @@ func TestRoute53HealthCheckReconcile_DetectsFailureThresholdDrift(t *testing.T) 
 		t.Skip("Moto does not apply UpdateHealthCheck FailureThreshold")
 	}
 
-	result, err := ingress.Object[restate.Void, types.ReconcileResult](
+	result, err := ingress.Object[types.ReconcileRequest, types.ReconcileResult](
 		client, route53healthcheck.ServiceName, key, "Reconcile",
-	).Request(t.Context(), restate.Void{})
+	).Request(t.Context(), types.ReconcileRequest{})
 	require.NoError(t, err)
 	assert.True(t, result.Drift, "drift should be detected")
 	assert.True(t, result.Correcting, "managed mode should correct drift")

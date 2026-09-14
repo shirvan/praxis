@@ -1,5 +1,11 @@
 package types
 
+// ReconcileRequest marks a delayed driver self-invocation. External callers
+// use the zero value to request an immediate reconciliation.
+type ReconcileRequest struct {
+	Scheduled bool `json:"scheduled,omitempty"`
+}
+
 // ImportRef is the input to every driver's Import handler.
 // It identifies an existing cloud resource to bring under Praxis management.
 type ImportRef struct {

@@ -383,9 +383,9 @@ func TestSGReconcile_DetectsDrift(t *testing.T) {
 	require.NoError(t, err)
 
 	// Trigger reconcile
-	result, err := ingress.Object[restate.Void, types.ReconcileResult](
+	result, err := ingress.Object[types.ReconcileRequest, types.ReconcileResult](
 		client, "SecurityGroup", key, "Reconcile",
-	).Request(t.Context(), restate.Void{})
+	).Request(t.Context(), types.ReconcileRequest{})
 	require.NoError(t, err)
 	assert.True(t, result.Drift, "drift should be detected")
 	assert.True(t, result.Correcting, "managed mode should correct drift")
@@ -428,9 +428,9 @@ func TestSGReconcile_EmitsExternalDeleteEvent(t *testing.T) {
 	_, err = ec2Client.DeleteSecurityGroup(context.Background(), &ec2sdk.DeleteSecurityGroupInput{GroupId: aws.String(outputs.GroupId)})
 	require.NoError(t, err)
 
-	result, err := ingress.Object[restate.Void, types.ReconcileResult](
+	result, err := ingress.Object[types.ReconcileRequest, types.ReconcileResult](
 		client, "SecurityGroup", key, "Reconcile",
-	).Request(t.Context(), restate.Void{})
+	).Request(t.Context(), types.ReconcileRequest{})
 	require.NoError(t, err)
 	assert.Contains(t, result.Error, "deleted externally")
 	assert.True(t, result.ReplacementRequired)

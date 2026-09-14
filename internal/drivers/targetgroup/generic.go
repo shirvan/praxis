@@ -97,7 +97,8 @@ func (o *genericOperations) Create(ctx restate.ObjectContext, d TargetGroupSpec)
 		}
 		return api.CreateTargetGroup(rc, d)
 	}, classifyTGMutation)
-	return kernel.CreateResult[TargetGroupOutputs]{SeedOutputs: out}, err
+	return kernel.CreateResult[TargetGroupOutputs]{Created: err == nil,
+		SeedOutputs: out}, err
 }
 func (o *genericOperations) Converge(ctx restate.ObjectContext, d TargetGroupSpec, obs ObservedState, currentOutputs TargetGroupOutputs) (TargetGroupOutputs, error) {
 	if d.Name != obs.Name || hasImmutableChange(d, obs) {

@@ -232,7 +232,7 @@ func TestGenericVPCPeeringManualAcceptanceStaysPending(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, types.StatusPending, status.Status)
 	api.setStatus(outputs.VpcPeeringConnectionId, "active")
-	_, err = ingress.Object[restate.Void, types.ReconcileResult](client, ServiceName, key, "Reconcile").Request(t.Context(), restate.Void{})
+	_, err = ingress.Object[types.ReconcileRequest, types.ReconcileResult](client, ServiceName, key, "Reconcile").Request(t.Context(), types.ReconcileRequest{})
 	require.NoError(t, err)
 }
 
@@ -302,7 +302,7 @@ func TestGenericVPCPeeringExternalDeleteRequiresExplicitProvision(t *testing.T) 
 	require.NoError(t, err)
 	before := api.snapshot()
 	api.remove(outputs.VpcPeeringConnectionId)
-	result, err := ingress.Object[restate.Void, types.ReconcileResult](client, ServiceName, key, "Reconcile").Request(t.Context(), restate.Void{})
+	result, err := ingress.Object[types.ReconcileRequest, types.ReconcileResult](client, ServiceName, key, "Reconcile").Request(t.Context(), types.ReconcileRequest{})
 	require.NoError(t, err)
 	assert.True(t, result.ReplacementRequired)
 	assert.Equal(t, before.Creates, api.snapshot().Creates)

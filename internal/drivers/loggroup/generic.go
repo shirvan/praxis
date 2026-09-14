@@ -86,6 +86,7 @@ func (o *genericOperations) Create(ctx restate.ObjectContext, desired LogGroupSp
 		return restate.Void{}, api.CreateLogGroup(rc, desired)
 	}, classifyLogGroupMutation)
 	return kernel.CreateResult[LogGroupOutputs]{
+		Created:     err == nil,
 		SeedOutputs: LogGroupOutputs{LogGroupName: desired.LogGroupName},
 	}, err
 }

@@ -746,7 +746,7 @@ func (DeploymentStateObj) ReconcileAll(ctx restate.ObjectContext, req ReconcileA
 		if serviceName == "" {
 			serviceName = resource.Kind
 		}
-		restate.ObjectSend(ctx, serviceName, resource.Key, "Reconcile").Send(restate.Void{})
+		restate.ObjectSend(ctx, serviceName, resource.Key, "Reconcile").Send(types.ReconcileRequest{})
 		triggered++
 	}
 	sort.Strings(skipped)

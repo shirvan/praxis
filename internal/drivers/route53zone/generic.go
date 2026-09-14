@@ -105,7 +105,8 @@ func (o *genericOperations) Create(ctx restate.ObjectContext, desired HostedZone
 		// a second one.
 		return api.CreateHostedZone(rc, desired)
 	}, classifyHostedZoneCreate)
-	return kernel.CreateResult[HostedZoneOutputs]{SeedOutputs: HostedZoneOutputs{HostedZoneId: normalizeHostedZoneID(zoneID)}}, err
+	return kernel.CreateResult[HostedZoneOutputs]{Created: err == nil,
+		SeedOutputs: HostedZoneOutputs{HostedZoneId: normalizeHostedZoneID(zoneID)}}, err
 }
 
 func (o *genericOperations) Converge(ctx restate.ObjectContext, desired HostedZoneSpec, observed ObservedState, currentOutputs HostedZoneOutputs) (HostedZoneOutputs, error) {

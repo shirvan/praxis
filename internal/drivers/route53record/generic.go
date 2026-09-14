@@ -90,7 +90,8 @@ func (o *genericOperations) Create(ctx restate.ObjectContext, desired RecordSpec
 		return kernel.CreateResult[RecordOutputs]{}, err
 	}
 	// Preserve the identity even if a subsequent provider read fails.
-	return kernel.CreateResult[RecordOutputs]{SeedOutputs: outputsFromSpec(desired)}, nil
+	return kernel.CreateResult[RecordOutputs]{Created: true,
+		SeedOutputs: outputsFromSpec(desired)}, nil
 }
 
 func (o *genericOperations) Converge(ctx restate.ObjectContext, desired RecordSpec, observed ObservedState, currentOutputs RecordOutputs) (RecordOutputs, error) {

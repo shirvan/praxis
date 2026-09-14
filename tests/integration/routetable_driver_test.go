@@ -201,7 +201,7 @@ func TestRouteTableReconcile_NoDrift(t *testing.T) {
 	}))
 	require.NoError(t, err)
 
-	result, err := ingress.Object[restate.Void, types.ReconcileResult](client, routetable.ServiceName, key, "Reconcile").Request(t.Context(), restate.Void{})
+	result, err := ingress.Object[types.ReconcileRequest, types.ReconcileResult](client, routetable.ServiceName, key, "Reconcile").Request(t.Context(), types.ReconcileRequest{})
 	require.NoError(t, err)
 	assert.False(t, result.Drift, "freshly provisioned route table should have no drift")
 	assert.Empty(t, result.Error)

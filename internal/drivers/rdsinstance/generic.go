@@ -117,7 +117,8 @@ func (o *genericOperations) Create(ctx restate.ObjectContext, desired RDSInstanc
 	_, err = drivers.RunAWS(ctx, func(rc restate.RunContext) (restate.Void, error) {
 		return restate.Void{}, api.WaitUntilAvailable(rc, desired.DBIdentifier)
 	}, classifyInstanceMutation)
-	return kernel.CreateResult[RDSInstanceOutputs]{SeedOutputs: RDSInstanceOutputs{DBIdentifier: desired.DBIdentifier, ARN: arn}}, err
+	return kernel.CreateResult[RDSInstanceOutputs]{Created: arn != "",
+		SeedOutputs: RDSInstanceOutputs{DBIdentifier: desired.DBIdentifier, ARN: arn}}, err
 }
 
 func (o *genericOperations) Converge(ctx restate.ObjectContext, desired RDSInstanceSpec, observed ObservedState, currentOutputs RDSInstanceOutputs) (RDSInstanceOutputs, error) {

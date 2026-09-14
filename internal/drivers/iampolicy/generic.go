@@ -92,7 +92,8 @@ func (o *kernelOperations) Create(ctx restate.ObjectContext, desired IAMPolicySp
 		arn, policyID, runErr := api.CreatePolicy(rc, desired)
 		return IAMPolicyOutputs{Arn: arn, PolicyId: policyID, PolicyName: desired.PolicyName}, runErr
 	}, classifyMutation)
-	return kernel.CreateResult[IAMPolicyOutputs]{SeedOutputs: outputs}, err
+	return kernel.CreateResult[IAMPolicyOutputs]{Created: err == nil,
+		SeedOutputs: outputs}, err
 }
 
 func (o *kernelOperations) Converge(ctx restate.ObjectContext, desired IAMPolicySpec, observed ObservedState, currentOutputs IAMPolicyOutputs) (IAMPolicyOutputs, error) {

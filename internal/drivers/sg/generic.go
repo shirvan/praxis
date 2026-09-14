@@ -130,9 +130,10 @@ func (o *kernelOperations) Create(ctx restate.ObjectContext, desired SecurityGro
 		}
 		return api.CreateSecurityGroup(rc, desired)
 	}, classifyMutation)
-	return kernel.CreateResult[SecurityGroupOutputs]{SeedOutputs: SecurityGroupOutputs{
-		GroupId: groupID, GroupArn: groupArn(region, "", groupID), VpcId: desired.VpcId,
-	}}, err
+	return kernel.CreateResult[SecurityGroupOutputs]{Created: err == nil,
+		SeedOutputs: SecurityGroupOutputs{
+			GroupId: groupID, GroupArn: groupArn(region, "", groupID), VpcId: desired.VpcId,
+		}}, err
 }
 
 func (o *kernelOperations) Converge(ctx restate.ObjectContext, desired SecurityGroupSpec, observed ObservedState, currentOutputs SecurityGroupOutputs) (SecurityGroupOutputs, error) {

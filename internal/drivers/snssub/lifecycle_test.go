@@ -316,7 +316,7 @@ func TestDeleteSubscriptionKeepsTombstoneAndReconcileCannotResurrect(t *testing.
 	api.mu.Lock()
 	getCallsAfterDelete := api.getCalls
 	api.mu.Unlock()
-	result, err := ingress.Object[restate.Void, types.ReconcileResult](client, ServiceName, key, "Reconcile").Request(t.Context(), restate.Void{})
+	result, err := ingress.Object[types.ReconcileRequest, types.ReconcileResult](client, ServiceName, key, "Reconcile").Request(t.Context(), types.ReconcileRequest{})
 	require.NoError(t, err)
 	assert.Equal(t, types.ReconcileResult{}, result)
 	api.mu.Lock()
@@ -369,7 +369,7 @@ func TestGenericSNSSubscriptionPendingTransitionsToReadyAndConverges(t *testing.
 	assert.Zero(t, api.snapshot().Updates, "attributes cannot be converged before confirmation")
 
 	api.confirmWithDrift()
-	result, err := ingress.Object[restate.Void, types.ReconcileResult](client, ServiceName, key, "Reconcile").Request(t.Context(), restate.Void{})
+	result, err := ingress.Object[types.ReconcileRequest, types.ReconcileResult](client, ServiceName, key, "Reconcile").Request(t.Context(), types.ReconcileRequest{})
 	require.NoError(t, err)
 	assert.True(t, result.Drift)
 	assert.True(t, result.Correcting)
@@ -487,7 +487,7 @@ func TestGenericSNSSubscriptionExternalDeleteRequiresReplacementWithoutCreate(t 
 	creates := api.snapshot().Creates
 	api.removeExternally()
 
-	result, err := ingress.Object[restate.Void, types.ReconcileResult](client, ServiceName, key, "Reconcile").Request(t.Context(), restate.Void{})
+	result, err := ingress.Object[types.ReconcileRequest, types.ReconcileResult](client, ServiceName, key, "Reconcile").Request(t.Context(), types.ReconcileRequest{})
 	require.NoError(t, err)
 	assert.True(t, result.ReplacementRequired)
 	assert.Contains(t, result.Error, "SNSSubscription resource was deleted externally")

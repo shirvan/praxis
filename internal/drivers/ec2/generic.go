@@ -63,9 +63,12 @@ func NewGenericEC2InstanceDriverWithFactory(auth authservice.AuthClient, factory
 			return spec
 		},
 		OutputsFromObserved: outputsFromObserved,
-		FieldDiffs:          ComputeFieldDiffs,
-		HasDrift:            HasDrift,
-		LateInitialize:      LateInitEC2Instance,
+		OwnershipFromObserved: func(desired EC2InstanceSpec, observed ObservedState, _ EC2InstanceOutputs) bool {
+			return desired.ManagedKey != "" && observed.Tags["praxis:managed-key"] == desired.ManagedKey
+		},
+		FieldDiffs:     ComputeFieldDiffs,
+		HasDrift:       HasDrift,
+		LateInitialize: LateInitEC2Instance,
 	})
 }
 
@@ -106,6 +109,7 @@ func (o *kernelOperations) Create(ctx restate.ObjectContext, desired EC2Instance
 		return restate.Void{}, api.WaitUntilRunning(rc, instanceID)
 	}, classifyWait)
 	return kernel.CreateResult[EC2InstanceOutputs]{
+		Created:     instanceID != "",
 		SeedOutputs: EC2InstanceOutputs{InstanceId: instanceID},
 	}, err
 }

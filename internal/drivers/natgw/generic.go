@@ -131,7 +131,8 @@ func (o *genericOperations) Create(ctx restate.ObjectContext, desired NATGateway
 		}
 		return api.CreateNATGateway(rc, desired)
 	}, classifyNATCreate)
-	return kernel.CreateResult[NATGatewayOutputs]{SeedOutputs: NATGatewayOutputs{NatGatewayId: id}}, err
+	return kernel.CreateResult[NATGatewayOutputs]{Created: err == nil,
+		SeedOutputs: NATGatewayOutputs{NatGatewayId: id}}, err
 }
 
 func (o *genericOperations) ConvergeProvisionChange(_ restate.ObjectContext, previous, next NATGatewaySpec, _ ObservedState, currentOutputs NATGatewayOutputs) (NATGatewayOutputs, error) {

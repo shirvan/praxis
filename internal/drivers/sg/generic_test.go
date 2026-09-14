@@ -312,7 +312,7 @@ func TestGenericSGConvergesRulesAddBeforeRemoveAndTags(t *testing.T) {
 	provisionSG(t, client, spec)
 	api.forceRuleAndTagDrift()
 
-	result, err := ingress.Object[restate.Void, types.ReconcileResult](client, ServiceName, "vpc-123~web", "Reconcile").Request(t.Context(), restate.Void{})
+	result, err := ingress.Object[types.ReconcileRequest, types.ReconcileResult](client, ServiceName, "vpc-123~web", "Reconcile").Request(t.Context(), types.ReconcileRequest{})
 	require.NoError(t, err)
 	assert.True(t, result.Drift)
 	assert.True(t, result.Correcting)
@@ -466,7 +466,7 @@ func TestGenericSGExternalDeleteRequiresReplacementWithoutCreation(t *testing.T)
 	api.forceDeleteExternally()
 	before := api.snapshot()
 
-	result, err := ingress.Object[restate.Void, types.ReconcileResult](client, ServiceName, "vpc-123~web", "Reconcile").Request(t.Context(), restate.Void{})
+	result, err := ingress.Object[types.ReconcileRequest, types.ReconcileResult](client, ServiceName, "vpc-123~web", "Reconcile").Request(t.Context(), types.ReconcileRequest{})
 	require.NoError(t, err)
 	assert.True(t, result.ReplacementRequired)
 	assert.Contains(t, result.Error, "deleted externally")

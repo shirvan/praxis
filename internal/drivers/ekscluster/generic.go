@@ -124,7 +124,8 @@ func (o *genericOperations) Create(ctx restate.ObjectContext, desired EKSCluster
 		}
 		return api.CreateCluster(rc, desired)
 	}, classifyEKSCreate)
-	return kernel.CreateResult[EKSClusterOutputs]{SeedOutputs: outputsFromObserved(observed)}, err
+	return kernel.CreateResult[EKSClusterOutputs]{Created: err == nil,
+		SeedOutputs: outputsFromObserved(observed)}, err
 }
 
 func (o *genericOperations) ConvergeProvisionChange(_ restate.ObjectContext, previous, next EKSClusterSpec, _ ObservedState, currentOutputs EKSClusterOutputs) (EKSClusterOutputs, error) {

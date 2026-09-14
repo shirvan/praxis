@@ -113,7 +113,8 @@ func (o *genericOperations) Create(ctx restate.ObjectContext, desired ECSCluster
 		}
 		return api.CreateCluster(rc, desired)
 	}, classifyECSMutation)
-	return kernel.CreateResult[ECSClusterOutputs]{SeedOutputs: outputsFromObserved(observed)}, err
+	return kernel.CreateResult[ECSClusterOutputs]{Created: err == nil,
+		SeedOutputs: outputsFromObserved(observed)}, err
 }
 
 func (o *genericOperations) Converge(ctx restate.ObjectContext, desired ECSClusterSpec, observed ObservedState, currentOutputs ECSClusterOutputs) (ECSClusterOutputs, error) {

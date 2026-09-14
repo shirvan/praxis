@@ -120,7 +120,8 @@ func (o *genericOperations) Create(ctx restate.ObjectContext, desired ALBSpec) (
 		return kernel.CreateResult[ALBOutputs]{}, err
 	}
 	_, err = waitForActive(ctx, api, outputs.LoadBalancerArn)
-	return kernel.CreateResult[ALBOutputs]{SeedOutputs: outputs}, err
+	return kernel.CreateResult[ALBOutputs]{Created: outputs.LoadBalancerArn != "",
+		SeedOutputs: outputs}, err
 }
 
 func (o *genericOperations) Converge(ctx restate.ObjectContext, desired ALBSpec, observed ObservedState, currentOutputs ALBOutputs) (ALBOutputs, error) {

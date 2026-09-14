@@ -164,9 +164,9 @@ func TestEKSClusterReconcile_DetectsAndCorrectsTagDrift(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	result, err := ingress.Object[restate.Void, types.ReconcileResult](
+	result, err := ingress.Object[types.ReconcileRequest, types.ReconcileResult](
 		client, ekscluster.ServiceName, key, "Reconcile",
-	).Request(t.Context(), restate.Void{})
+	).Request(t.Context(), types.ReconcileRequest{})
 	require.NoError(t, err)
 	assert.True(t, result.Drift, "tag drift should be detected")
 	assert.True(t, result.Correcting, "managed mode should correct tag drift")
@@ -194,9 +194,9 @@ func TestEKSClusterReconcile_DetectsAndCorrectsEndpointDrift(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	result, err := ingress.Object[restate.Void, types.ReconcileResult](
+	result, err := ingress.Object[types.ReconcileRequest, types.ReconcileResult](
 		client, ekscluster.ServiceName, key, "Reconcile",
-	).Request(t.Context(), restate.Void{})
+	).Request(t.Context(), types.ReconcileRequest{})
 	require.NoError(t, err)
 	assert.True(t, result.Drift, "endpoint access drift should be detected")
 	assert.True(t, result.Correcting, "managed mode should correct endpoint drift")
@@ -217,9 +217,9 @@ func TestEKSClusterReconcile_DetectsExternalDelete(t *testing.T) {
 	_, err := eksClient.DeleteCluster(context.Background(), &ekssdk.DeleteClusterInput{Name: aws.String(name)})
 	require.NoError(t, err)
 
-	result, err := ingress.Object[restate.Void, types.ReconcileResult](
+	result, err := ingress.Object[types.ReconcileRequest, types.ReconcileResult](
 		client, ekscluster.ServiceName, key, "Reconcile",
-	).Request(t.Context(), restate.Void{})
+	).Request(t.Context(), types.ReconcileRequest{})
 	require.NoError(t, err)
 	assert.Contains(t, result.Error, "deleted externally", "external deletion should be surfaced as an error")
 

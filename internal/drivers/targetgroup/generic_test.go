@@ -190,7 +190,7 @@ func TestGenericTGDrift(t *testing.T) {
 	key := "us-east-1~drift"
 	provisionTG(t, c, key, s)
 	api.force("drift", func(o *ObservedState) { o.DeregistrationDelay = 10; o.Tags["env"] = "old" })
-	r, err := ingress.Object[restate.Void, types.ReconcileResult](c, ServiceName, key, "Reconcile").Request(t.Context(), restate.Void{})
+	r, err := ingress.Object[types.ReconcileRequest, types.ReconcileResult](c, ServiceName, key, "Reconcile").Request(t.Context(), types.ReconcileRequest{})
 	require.NoError(t, err)
 	assert.True(t, r.Drift)
 	assert.True(t, r.Correcting)
@@ -213,7 +213,7 @@ func TestGenericTGImmutableAndExternalDelete(t *testing.T) {
 	provisionTG(t, c, key, s)
 	api.remove("gone")
 	before := api.snapshot()
-	r, err := ingress.Object[restate.Void, types.ReconcileResult](c, ServiceName, key, "Reconcile").Request(t.Context(), restate.Void{})
+	r, err := ingress.Object[types.ReconcileRequest, types.ReconcileResult](c, ServiceName, key, "Reconcile").Request(t.Context(), types.ReconcileRequest{})
 	require.NoError(t, err)
 	assert.True(t, r.ReplacementRequired)
 	assert.Equal(t, before.Creates, api.snapshot().Creates)

@@ -185,9 +185,9 @@ func TestLambdaPermissionReconcile_ReportsExternalDelete(t *testing.T) {
 
 	// Reconcile reports external deletion and requires an explicit Provision to
 	// recreate the permission; it never performs an implicit replacement.
-	result, err := ingress.Object[restate.Void, types.ReconcileResult](
+	result, err := ingress.Object[types.ReconcileRequest, types.ReconcileResult](
 		client, lambdaperm.ServiceName, key, "Reconcile",
-	).Request(t.Context(), restate.Void{})
+	).Request(t.Context(), types.ReconcileRequest{})
 	require.NoError(t, err)
 	assert.Contains(t, result.Error, "deleted externally", "external delete should be reported")
 	assert.False(t, result.Correcting, "external deletion requires explicit reprovisioning")

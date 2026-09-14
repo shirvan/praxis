@@ -267,7 +267,7 @@ func TestGenericECRLifecyclePolicyManagedReconcileCorrectsOnlyPolicy(t *testing.
 	api.repositoryData["imageTagMutability"] = "MUTABLE"
 	api.mu.Unlock()
 
-	result, err := ingress.Object[restate.Void, types.ReconcileResult](client, ServiceName, managedLifecyclePolicyKey, "Reconcile").Request(t.Context(), restate.Void{})
+	result, err := ingress.Object[types.ReconcileRequest, types.ReconcileResult](client, ServiceName, managedLifecyclePolicyKey, "Reconcile").Request(t.Context(), types.ReconcileRequest{})
 	require.NoError(t, err)
 	assert.True(t, result.Drift)
 	assert.True(t, result.Correcting)
@@ -286,7 +286,7 @@ func TestGenericECRLifecyclePolicyExternalRemovalRequiresReplacementWithoutPut(t
 	api.mu.Unlock()
 	before := api.current()
 
-	result, err := ingress.Object[restate.Void, types.ReconcileResult](client, ServiceName, managedLifecyclePolicyKey, "Reconcile").Request(t.Context(), restate.Void{})
+	result, err := ingress.Object[types.ReconcileRequest, types.ReconcileResult](client, ServiceName, managedLifecyclePolicyKey, "Reconcile").Request(t.Context(), types.ReconcileRequest{})
 	require.NoError(t, err)
 	assert.True(t, result.ReplacementRequired)
 	assert.Contains(t, result.Error, "deleted externally")

@@ -358,7 +358,7 @@ func TestGenericSecretConvergesAllMutableFields(t *testing.T) {
 	require.NoError(t, err)
 	api.forceCompositeDrift()
 
-	result, err := ingress.Object[restate.Void, types.ReconcileResult](client, ServiceName, "us-east-1~mutable-secret", "Reconcile").Request(t.Context(), restate.Void{})
+	result, err := ingress.Object[types.ReconcileRequest, types.ReconcileResult](client, ServiceName, "us-east-1~mutable-secret", "Reconcile").Request(t.Context(), types.ReconcileRequest{})
 	require.NoError(t, err)
 	assert.True(t, result.Drift)
 	assert.True(t, result.Correcting)
@@ -446,7 +446,7 @@ func TestGenericSecretExternalDeleteRequiresReplacementWithoutCreation(t *testin
 	api.forceDeleteExternally()
 	before := api.snapshot()
 
-	result, err := ingress.Object[restate.Void, types.ReconcileResult](client, ServiceName, key, "Reconcile").Request(t.Context(), restate.Void{})
+	result, err := ingress.Object[types.ReconcileRequest, types.ReconcileResult](client, ServiceName, key, "Reconcile").Request(t.Context(), types.ReconcileRequest{})
 	require.NoError(t, err)
 	assert.True(t, result.ReplacementRequired)
 	assert.Contains(t, result.Error, "deleted externally")

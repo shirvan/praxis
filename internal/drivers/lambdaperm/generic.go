@@ -106,9 +106,10 @@ func (o *genericOperations) Create(ctx restate.ObjectContext, desired LambdaPerm
 		}
 		return api.AddPermission(rc, desired)
 	}, classifyPermissionMutation)
-	return kernel.CreateResult[LambdaPermissionOutputs]{SeedOutputs: LambdaPermissionOutputs{
-		StatementId: desired.StatementId, FunctionName: desired.FunctionName, Statement: statement,
-	}}, err
+	return kernel.CreateResult[LambdaPermissionOutputs]{Created: err == nil,
+		SeedOutputs: LambdaPermissionOutputs{
+			StatementId: desired.StatementId, FunctionName: desired.FunctionName, Statement: statement,
+		}}, err
 }
 
 func (o *genericOperations) Converge(ctx restate.ObjectContext, desired LambdaPermissionSpec, observed ObservedState, currentOutputs LambdaPermissionOutputs) (LambdaPermissionOutputs, error) {

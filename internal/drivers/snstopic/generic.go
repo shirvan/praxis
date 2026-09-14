@@ -91,6 +91,7 @@ func (o *genericOperations) Create(ctx restate.ObjectContext, desired SNSTopicSp
 		return api.CreateTopic(rc, desired)
 	}, classifyTopicMutation)
 	return kernel.CreateResult[SNSTopicOutputs]{
+		Created:     err == nil,
 		SeedOutputs: SNSTopicOutputs{TopicArn: topicARN, TopicName: desired.TopicName},
 	}, err
 }

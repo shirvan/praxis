@@ -83,7 +83,8 @@ func (o *genericOperations) Create(ctx restate.ObjectContext, d ListenerSpec) (k
 		}
 		return api.CreateListener(rc, d)
 	}, classifyListenerMutation)
-	return kernel.CreateResult[ListenerOutputs]{SeedOutputs: ListenerOutputs{ListenerArn: arn, Port: d.Port, Protocol: d.Protocol}}, e
+	return kernel.CreateResult[ListenerOutputs]{Created: e == nil,
+		SeedOutputs: ListenerOutputs{ListenerArn: arn, Port: d.Port, Protocol: d.Protocol}}, e
 }
 func (o *genericOperations) Converge(ctx restate.ObjectContext, d ListenerSpec, obs ObservedState, currentOutputs ListenerOutputs) (ListenerOutputs, error) {
 	if d.LoadBalancerArn != obs.LoadBalancerArn {

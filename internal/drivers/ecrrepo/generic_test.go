@@ -243,7 +243,7 @@ func TestGenericECRRepositoryConvergesMutableConfigurationPolicyAndTags(t *testi
 	api.observed.Tags = map[string]string{"env": "dev", "stale": "remove", "praxis:managed-key": key}
 	api.mu.Unlock()
 
-	result, err := ingress.Object[restate.Void, types.ReconcileResult](client, ServiceName, key, "Reconcile").Request(t.Context(), restate.Void{})
+	result, err := ingress.Object[types.ReconcileRequest, types.ReconcileResult](client, ServiceName, key, "Reconcile").Request(t.Context(), types.ReconcileRequest{})
 	require.NoError(t, err)
 	assert.True(t, result.Drift)
 	assert.True(t, result.Correcting)
@@ -348,7 +348,7 @@ func TestGenericECRRepositoryExternalDeleteRequiresReplacementWithoutCreate(t *t
 	creates := api.snapshot().Creates
 	api.removeExternally()
 
-	result, err := ingress.Object[restate.Void, types.ReconcileResult](client, ServiceName, key, "Reconcile").Request(t.Context(), restate.Void{})
+	result, err := ingress.Object[types.ReconcileRequest, types.ReconcileResult](client, ServiceName, key, "Reconcile").Request(t.Context(), types.ReconcileRequest{})
 	require.NoError(t, err)
 	assert.True(t, result.ReplacementRequired)
 	assert.Contains(t, result.Error, "ECRRepository resource was deleted externally")

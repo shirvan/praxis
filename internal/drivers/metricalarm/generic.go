@@ -88,6 +88,7 @@ func (o *genericOperations) Create(ctx restate.ObjectContext, desired MetricAlar
 		return restate.Void{}, api.PutMetricAlarm(rc, desired)
 	}, classifyAlarmMutation)
 	return kernel.CreateResult[MetricAlarmOutputs]{
+		Created:     err == nil,
 		SeedOutputs: MetricAlarmOutputs{AlarmName: desired.AlarmName},
 	}, err
 }

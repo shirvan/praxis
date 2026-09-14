@@ -277,7 +277,7 @@ func TestGenericIAMUserReconcileConvergesEveryCompositeComponent(t *testing.T) {
 	beforeDrift := api.snapshot()
 	api.forceCompositeDrift()
 
-	result, err := ingress.Object[restate.Void, types.ReconcileResult](client, ServiceName, spec.UserName, "Reconcile").Request(t.Context(), restate.Void{})
+	result, err := ingress.Object[types.ReconcileRequest, types.ReconcileResult](client, ServiceName, spec.UserName, "Reconcile").Request(t.Context(), types.ReconcileRequest{})
 	require.NoError(t, err)
 	assert.True(t, result.Drift)
 	assert.True(t, result.Correcting)

@@ -91,7 +91,8 @@ func (o *kernelOperations) Create(ctx restate.ObjectContext, desired IAMUserSpec
 		arn, userID, runErr := api.CreateUser(rc, desired)
 		return IAMUserOutputs{Arn: arn, UserId: userID, UserName: desired.UserName}, runErr
 	}, classifyMutation)
-	return kernel.CreateResult[IAMUserOutputs]{SeedOutputs: outputs}, err
+	return kernel.CreateResult[IAMUserOutputs]{Created: err == nil,
+		SeedOutputs: outputs}, err
 }
 
 func (o *kernelOperations) ConvergeProvisionChange(_ restate.ObjectContext, previous, next IAMUserSpec, _ ObservedState, currentOutputs IAMUserOutputs) (IAMUserOutputs, error) {

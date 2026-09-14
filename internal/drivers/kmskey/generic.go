@@ -104,7 +104,8 @@ func (o *kernelOperations) Create(ctx restate.ObjectContext, desired KMSKeySpec)
 		}
 		return restate.Void{}, runErr
 	}, classifyMutation)
-	return kernel.CreateResult[KMSKeyOutputs]{SeedOutputs: KMSKeyOutputs{KeyID: keyID, AliasName: alias}}, err
+	return kernel.CreateResult[KMSKeyOutputs]{Created: err == nil,
+		SeedOutputs: KMSKeyOutputs{KeyID: keyID, AliasName: alias}}, err
 }
 
 func (o *kernelOperations) ConvergeProvisionChange(_ restate.ObjectContext, previous, next KMSKeySpec, _ ObservedState, currentOutputs KMSKeyOutputs) (KMSKeyOutputs, error) {

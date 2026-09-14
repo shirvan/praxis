@@ -107,7 +107,8 @@ func (o *genericOperations) Create(ctx restate.ObjectContext, desired VPCSpec) (
 	_, err = drivers.RunAWS(ctx, func(rc restate.RunContext) (restate.Void, error) {
 		return restate.Void{}, api.WaitUntilAvailable(rc, vpcID)
 	}, classifyVPCMutation)
-	return kernel.CreateResult[VPCOutputs]{SeedOutputs: VPCOutputs{VpcId: vpcID}}, err
+	return kernel.CreateResult[VPCOutputs]{Created: vpcID != "",
+		SeedOutputs: VPCOutputs{VpcId: vpcID}}, err
 }
 
 func (o *genericOperations) ConvergeProvisionChange(_ restate.ObjectContext, previous, next VPCSpec, _ ObservedState, currentOutputs VPCOutputs) (VPCOutputs, error) {

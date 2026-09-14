@@ -178,9 +178,9 @@ func TestLambdaLayerReconcile_DetectsExternalPublish(t *testing.T) {
 
 	// Layer versions are immutable, so correction publishes a new version from
 	// the persisted desired artifact and makes that version the managed output.
-	result, err := ingress.Object[restate.Void, types.ReconcileResult](
+	result, err := ingress.Object[types.ReconcileRequest, types.ReconcileResult](
 		client, lambdalayer.ServiceName, key, "Reconcile",
-	).Request(t.Context(), restate.Void{})
+	).Request(t.Context(), types.ReconcileRequest{})
 	require.NoError(t, err)
 	assert.True(t, result.Drift, "external publish should be detected as drift")
 	assert.True(t, result.Correcting, "layer driver should supersede the external version")

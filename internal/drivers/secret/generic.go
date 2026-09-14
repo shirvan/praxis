@@ -97,7 +97,8 @@ func (o *kernelOperations) Create(ctx restate.ObjectContext, desired SecretsMana
 	outputs, err := drivers.RunAWS(ctx, func(rc restate.RunContext) (SecretsManagerSecretOutputs, error) {
 		return api.CreateSecret(rc, desired, token)
 	}, classifyMutation)
-	return kernel.CreateResult[SecretsManagerSecretOutputs]{SeedOutputs: outputs}, err
+	return kernel.CreateResult[SecretsManagerSecretOutputs]{Created: err == nil,
+		SeedOutputs: outputs}, err
 }
 
 func (o *kernelOperations) Converge(ctx restate.ObjectContext, desired SecretsManagerSecretSpec, observed ObservedState, currentOutputs SecretsManagerSecretOutputs) (SecretsManagerSecretOutputs, error) {

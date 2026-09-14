@@ -24,6 +24,12 @@ type policyObserved struct {
 func policyDescriptor() Descriptor[policySpec, struct{}, policyObserved] {
 	return Descriptor[policySpec, struct{}, policyObserved]{
 		ServiceName: "PolicyTest",
+		DesiredFromObserved: func(_ types.ImportRef, observed policyObserved) policySpec {
+			var spec policySpec
+			spec.Encryption.Algorithm = observed.EncryptionAlgo
+			spec.Tags = observed.Tags
+			return spec
+		},
 		HasDrift: func(desired policySpec, observed policyObserved) bool {
 			return desired.Encryption.Algorithm != observed.EncryptionAlgo || !assert.ObjectsAreEqual(desired.Tags, observed.Tags)
 		},
@@ -42,27 +48,89 @@ func policyDescriptor() Descriptor[policySpec, struct{}, policyObserved] {
 	}
 }
 
-func TestActionableDriftUsesSemanticDiffsAcrossDifferentStateShapes(t *testing.T) {
+func TestCorrectionSpecUsesSemanticDriftAcrossDifferentStateShapes(t *testing.T) {
 	desired := policySpec{Tags: map[string]string{"audit": "desired"}}
 	desired.Encryption.Algorithm = "aws:kms"
 	observed := policyObserved{EncryptionAlgo: "AES256", Tags: map[string]string{"audit": "external"}}
 
-	drift, err := actionableDrift(policyDescriptor(), desired, observed, []string{"encryption.algorithm", "tags.audit"})
+	_, drift, err := correctionSpec(policyDescriptor(), desired, observed, []string{"encryption.algorithm", "tags.audit"})
 	require.NoError(t, err)
 	assert.False(t, drift)
 
-	drift, err = actionableDrift(policyDescriptor(), desired, observed, []string{"tags.audit"})
+	_, drift, err = correctionSpec(policyDescriptor(), desired, observed, []string{"tags.audit"})
 	require.NoError(t, err)
 	assert.True(t, drift)
 }
 
-func TestActionableDriftRejectsDescriptorInconsistency(t *testing.T) {
-	descriptor := policyDescriptor()
-	descriptor.FieldDiffs = func(policySpec, policyObserved) []types.FieldDiff { return nil }
-	desired := policySpec{}
-	desired.Encryption.Algorithm = "aws:kms"
+type overlaySpec struct {
+	Nested struct {
+		Ignored string `json:"ignored"`
+		Keep    string `json:"keep"`
+	} `json:"nested"`
+	Tags     map[string]string `json:"tags"`
+	Groups   []string          `json:"groups"`
+	Optional *struct {
+		Ignored string `json:"ignored"`
+		Keep    string `json:"keep"`
+	} `json:"optional,omitempty"`
+}
 
-	_, err := actionableDrift(descriptor, desired, policyObserved{EncryptionAlgo: "AES256"}, nil)
+type overlayObserved struct {
+	Ignored string
+	Tags    map[string]string
+	Groups  []string
+}
+
+func TestDesiredWithIgnoredObservedPreservesNestedSiblingsListsAndAbsentValues(t *testing.T) {
+	desired := overlaySpec{Tags: map[string]string{"managed": "desired", "keep": "desired"}, Groups: []string{"group-a", "group-b"}}
+	desired.Nested.Ignored = "desired"
+	desired.Nested.Keep = "managed"
+	desired.Optional = &struct {
+		Ignored string `json:"ignored"`
+		Keep    string `json:"keep"`
+	}{Ignored: "desired", Keep: "managed"}
+	observed := overlayObserved{Ignored: "external", Tags: map[string]string{"managed": "external"}, Groups: []string{"group-external"}}
+	descriptor := Descriptor[overlaySpec, struct{}, overlayObserved]{
+		ServiceName: "OverlayTest",
+		DesiredFromObserved: func(types.ImportRef, overlayObserved) overlaySpec {
+			observedSpec := overlaySpec{Tags: observed.Tags, Groups: observed.Groups}
+			observedSpec.Nested.Ignored = observed.Ignored
+			// Optional is absent in the provider projection.
+			return observedSpec
+		},
+		FieldDiffs: func(overlaySpec, overlayObserved) []types.FieldDiff {
+			return []types.FieldDiff{
+				{Path: "spec.nested.ignored"}, {Path: "tags.managed"}, {Path: "spec.groups"}, {Path: "spec.optional.ignored"},
+			}
+		},
+	}
+
+	merged, err := desiredWithIgnoredObserved(descriptor, desired, observed, []string{"nested.ignored", "tags.managed", "groups", "optional.ignored"})
+	require.NoError(t, err)
+	assert.Equal(t, "external", merged.Nested.Ignored)
+	assert.Equal(t, "managed", merged.Nested.Keep, "an absent observed branch must not delete nonignored siblings")
+	assert.Equal(t, map[string]string{"managed": "external", "keep": "desired"}, merged.Tags)
+	assert.Equal(t, []string{"group-external"}, merged.Groups)
+	assert.Nil(t, merged.Optional, "an absent observed leaf removes only its ignored branch")
+}
+
+func TestDesiredWithIgnoredObservedRejectsUnprojectedObservedValues(t *testing.T) {
+	desired := overlaySpec{Tags: map[string]string{"managed": "desired"}}
+	descriptor := Descriptor[overlaySpec, struct{}, overlayObserved]{
+		ServiceName: "IncompleteOverlayTest",
+		DesiredFromObserved: func(types.ImportRef, overlayObserved) overlaySpec {
+			return overlaySpec{}
+		},
+		FieldDiffs: func(overlaySpec, overlayObserved) []types.FieldDiff {
+			return []types.FieldDiff{{Path: "tags.managed", OldValue: "external", NewValue: "desired"}}
+		},
+	}
+	_, err := desiredWithIgnoredObserved(descriptor, desired, overlayObserved{}, []string{"tags.managed"})
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "inconsistent drift")
+	assert.Contains(t, err.Error(), "does not project observed value")
+}
+
+func TestIgnoredDiffPathsAcceptsAncestorDiff(t *testing.T) {
+	paths := ignoredDiffPaths([]types.FieldDiff{{Path: "spec.tags"}}, []string{"tags.team"})
+	assert.Equal(t, []string{"tags.team"}, paths)
 }

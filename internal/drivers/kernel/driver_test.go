@@ -50,6 +50,7 @@ type fakeOperations struct {
 	deletes  int
 
 	createThenFail          bool
+	createErr               error
 	deleteThenFail          bool
 	failObserve             bool
 	createDefault           string
@@ -103,12 +104,16 @@ func (f *fakeOperations) Create(ctx restate.ObjectContext, desired testSpec) (ke
 		if value == "" {
 			value = f.createDefault
 		}
+		if f.createErr != nil {
+			return kernel.CreateResult[testOutputs]{SeedOutputs: testOutputs{ID: "requested-" + desired.Name}}, f.createErr
+		}
 		f.observed = testObserved{ID: "provider-" + desired.Name, Name: desired.Name, Value: value}
+		seed := testOutputs{ID: f.observed.ID}
 		if f.createThenFail {
 			f.createThenFail = false
-			return kernel.CreateResult[testOutputs]{}, errors.New("response lost after create")
+			return kernel.CreateResult[testOutputs]{Created: true, SeedOutputs: seed}, errors.New("response lost after create")
 		}
-		result := kernel.CreateResult[testOutputs]{SeedOutputs: testOutputs{ID: f.observed.ID}}
+		result := kernel.CreateResult[testOutputs]{Created: true, SeedOutputs: seed}
 		if f.createOnly != "" {
 			response := testOutputs{ID: f.observed.ID, OneTime: f.createOnly}
 			result.CreateOnlyResponse = &response
@@ -239,6 +244,12 @@ func (f *fakeOperations) mutate(value string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.observed.Value = value
+}
+
+func (f *fakeOperations) mutateName(name string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.observed.Name = name
 }
 
 func (f *fakeOperations) setReady() {
@@ -382,6 +393,33 @@ func TestCreateResponseLossIsRecoveredWithoutDuplicateCreate(t *testing.T) {
 	assert.Equal(t, types.StatusReady, status(t, client, "create-fault").Status)
 }
 
+func TestDeleteAfterRejectedCreateSeedDoesNotCallProvider(t *testing.T) {
+	ops := &fakeOperations{createErr: restate.TerminalError(errors.New("name is already in use"), 409)}
+	client := setupKernelDriver(t, ops)
+	key := "rejected-create-seed"
+
+	_, err := provision(t, client, key, testSpec{Name: "taken", Value: "desired"})
+	require.Error(t, err)
+	before := ops.snapshot()
+	_, err = ingress.Object[restate.Void, restate.Void](client, "KernelTestResource", key, "Delete").Request(t.Context(), restate.Void{})
+	require.NoError(t, err)
+	assert.Equal(t, before.Deletes, ops.snapshot().Deletes, "requested seed values do not authorize provider deletion")
+}
+
+func TestDeleteAfterRejectedForeignAdoptionDoesNotCallProvider(t *testing.T) {
+	ops := &fakeOperations{observed: testObserved{ID: "foreign", Name: "resource", Value: "external"}}
+	ops.failConverge(restate.TerminalError(errors.New("provider ownership denied"), 409))
+	client := setupKernelDriver(t, ops)
+	key := "rejected-foreign-adoption"
+
+	_, err := provision(t, client, key, testSpec{Name: "resource", Value: "desired"})
+	require.Error(t, err)
+	before := ops.snapshot()
+	_, err = ingress.Object[restate.Void, restate.Void](client, "KernelTestResource", key, "Delete").Request(t.Context(), restate.Void{})
+	require.NoError(t, err)
+	assert.Equal(t, before.Deletes, ops.snapshot().Deletes, "failed adoption alone is not authority to delete the provider resource")
+}
+
 func TestProvisionChangeHookUsesInvocationLocalPreviousDesiredOnlyOnProvision(t *testing.T) {
 	ops := &fakeOperations{}
 	client := setupKernelDriver(t, ops)
@@ -407,10 +445,31 @@ func TestProvisionChangeHookUsesInvocationLocalPreviousDesiredOnlyOnProvision(t 
 	require.NoError(t, err)
 	assert.NotContains(t, string(encoded), `"previousDesired"`, "State stores only the current desired contract")
 
-	_, err = ingress.Object[restate.Void, types.ReconcileResult](client, "KernelTestResource", key, "Reconcile").Request(t.Context(), restate.Void{})
+	_, err = ingress.Object[types.ReconcileRequest, types.ReconcileResult](client, "KernelTestResource", key, "Reconcile").Request(t.Context(), types.ReconcileRequest{})
 	require.NoError(t, err)
 	count, _, _ = ops.provisionChangeSnapshot()
 	assert.Equal(t, 1, count, "Reconcile must never invoke the previous/next Provision hook")
+}
+
+func TestProvisionChangePreservesIgnoredWriteOnlyFieldsWhileCorrectingVisibleFields(t *testing.T) {
+	ops := &fakeOperations{}
+	client := setupKernelDriver(t, ops)
+	key := "write-only-ignore"
+	old := testSpec{Name: "resource", Value: "old-visible", Secret: "old-secret"}
+	_, err := provisionWithLifecycle(t, client, key, old, types.LifecyclePolicy{IgnoreChanges: []string{"secret"}})
+	require.NoError(t, err)
+
+	incoming := testSpec{Name: "resource", Value: "new-visible", Secret: "new-secret"}
+	_, err = provisionWithLifecycle(t, client, key, incoming, types.LifecyclePolicy{IgnoreChanges: []string{"secret"}})
+	require.NoError(t, err)
+	_, previous, next := ops.provisionChangeSnapshot()
+	assert.Equal(t, old.Secret, previous.Secret)
+	assert.Equal(t, old.Secret, next.Secret, "write-only ignored fields retain the previous value for the Provision change hook")
+	assert.Equal(t, incoming.Value, next.Value)
+	assert.Equal(t, 1, ops.snapshot().Updates, "visible fields continue through ordinary correction")
+	stored, getErr := ingress.Object[restate.Void, testSpec](client, "KernelTestResource", key, "GetInputs").Request(t.Context(), restate.Void{})
+	require.NoError(t, getErr)
+	assert.Equal(t, incoming.Secret, stored.Secret, "the stored desired contract remains the incoming request")
 }
 
 func TestProvisionChangeRejectionRetainsLastAcceptedDesired(t *testing.T) {
@@ -518,7 +577,7 @@ func TestManagedReconcileCorrectsDriftAndObservedReconcileDoesNot(t *testing.T) 
 		require.NoError(t, err)
 		ops.mutate("drifted")
 
-		result, err := ingress.Object[restate.Void, types.ReconcileResult](client, "KernelTestResource", "managed-drift", "Reconcile").Request(t.Context(), restate.Void{})
+		result, err := ingress.Object[types.ReconcileRequest, types.ReconcileResult](client, "KernelTestResource", "managed-drift", "Reconcile").Request(t.Context(), types.ReconcileRequest{})
 		require.NoError(t, err)
 		assert.True(t, result.Drift)
 		assert.True(t, result.Correcting)
@@ -532,7 +591,7 @@ func TestManagedReconcileCorrectsDriftAndObservedReconcileDoesNot(t *testing.T) 
 		require.NoError(t, err)
 		ops.mutate("drifted")
 
-		result, err := ingress.Object[restate.Void, types.ReconcileResult](client, "KernelTestResource", "observed-drift", "Reconcile").Request(t.Context(), restate.Void{})
+		result, err := ingress.Object[types.ReconcileRequest, types.ReconcileResult](client, "KernelTestResource", "observed-drift", "Reconcile").Request(t.Context(), types.ReconcileRequest{})
 		require.NoError(t, err)
 		assert.True(t, result.Drift)
 		assert.False(t, result.Correcting)
@@ -586,7 +645,7 @@ func TestReconcileCorrectionErrorsUseRestateRetryClassification(t *testing.T) {
 						ops.failObserveAfterConverge(failure)
 					}
 
-					result, requestErr := ingress.Object[restate.Void, types.ReconcileResult](client, "KernelTestResource", key, "Reconcile").Request(t.Context(), restate.Void{})
+					result, requestErr := ingress.Object[types.ReconcileRequest, types.ReconcileResult](client, "KernelTestResource", key, "Reconcile").Request(t.Context(), types.ReconcileRequest{})
 					if terminal {
 						require.NoError(t, requestErr, "terminal correction failures are durable visibility results")
 						assert.Contains(t, result.Error, "terminal correction failure")
@@ -625,7 +684,7 @@ func TestObserveReconcileReportsDriftWithoutProviderWrites(t *testing.T) {
 	require.NoError(t, err)
 	ops.mutate("drifted")
 
-	result, err := ingress.Object[restate.Void, types.ReconcileResult](client, "KernelTestResource", "observe-policy", "Reconcile").Request(t.Context(), restate.Void{})
+	result, err := ingress.Object[types.ReconcileRequest, types.ReconcileResult](client, "KernelTestResource", "observe-policy", "Reconcile").Request(t.Context(), types.ReconcileRequest{})
 	require.NoError(t, err)
 	assert.True(t, result.Drift)
 	assert.False(t, result.Correcting)
@@ -648,7 +707,7 @@ func TestObserveReconcileKeepsExternallyDeletedResourceReady(t *testing.T) {
 	before := ops.snapshot()
 	ops.remove()
 
-	result, err := ingress.Object[restate.Void, types.ReconcileResult](client, "KernelTestResource", "observe-deleted", "Reconcile").Request(t.Context(), restate.Void{})
+	result, err := ingress.Object[types.ReconcileRequest, types.ReconcileResult](client, "KernelTestResource", "observe-deleted", "Reconcile").Request(t.Context(), types.ReconcileRequest{})
 	require.NoError(t, err)
 	assert.True(t, result.Drift)
 	assert.Empty(t, result.Error)
@@ -665,12 +724,31 @@ func TestIgnoreChangesExcludesPeriodicCorrection(t *testing.T) {
 	require.NoError(t, err)
 	ops.mutate("externally-managed")
 
-	result, err := ingress.Object[restate.Void, types.ReconcileResult](client, "KernelTestResource", "ignored-drift", "Reconcile").Request(t.Context(), restate.Void{})
+	result, err := ingress.Object[types.ReconcileRequest, types.ReconcileResult](client, "KernelTestResource", "ignored-drift", "Reconcile").Request(t.Context(), types.ReconcileRequest{})
 	require.NoError(t, err)
 	assert.False(t, result.Drift, "ignored differences are not actionable drift")
 	assert.False(t, result.Correcting)
 	assert.Zero(t, ops.snapshot().Updates)
 	assert.Equal(t, []string{"value"}, status(t, client, "ignored-drift").IgnoreChanges)
+}
+
+func TestProvisionCorrectsActionableDriftWithoutWritingIgnoredFields(t *testing.T) {
+	ops := &fakeOperations{}
+	client := setupKernelDriver(t, ops)
+	key := "provision-mixed-ignore"
+	_, err := provision(t, client, key, testSpec{Name: "original", Value: "desired"})
+	require.NoError(t, err)
+	ops.mutateName("external-name")
+	ops.mutate("external-value")
+
+	_, err = provisionWithLifecycle(t, client, key, testSpec{Name: "next", Value: "desired"}, types.LifecyclePolicy{
+		Reconcile: types.ReconcileModeAuto, IgnoreChanges: []string{"value"},
+	})
+	require.NoError(t, err)
+	ops.mu.Lock()
+	defer ops.mu.Unlock()
+	assert.Equal(t, "next", ops.observed.Name)
+	assert.Equal(t, "external-value", ops.observed.Value, "Provision must preserve ignored observed values while correcting another field")
 }
 
 func TestProvisionRejectsNonAlphaLifecycleShape(t *testing.T) {
@@ -697,13 +775,13 @@ func TestReconcileFaultsRemainProviderSilentOrVisible(t *testing.T) {
 	ops.mu.Lock()
 	ops.failObserve = true
 	ops.mu.Unlock()
-	result, err := ingress.Object[restate.Void, types.ReconcileResult](client, "KernelTestResource", "reconcile-faults", "Reconcile").Request(t.Context(), restate.Void{})
+	result, err := ingress.Object[types.ReconcileRequest, types.ReconcileResult](client, "KernelTestResource", "reconcile-faults", "Reconcile").Request(t.Context(), types.ReconcileRequest{})
 	require.NoError(t, err)
 	assert.Contains(t, result.Error, "provider read failed")
 	assert.Equal(t, types.StatusReady, status(t, client, "reconcile-faults").Status)
 
 	ops.remove()
-	result, err = ingress.Object[restate.Void, types.ReconcileResult](client, "KernelTestResource", "reconcile-faults", "Reconcile").Request(t.Context(), restate.Void{})
+	result, err = ingress.Object[types.ReconcileRequest, types.ReconcileResult](client, "KernelTestResource", "reconcile-faults", "Reconcile").Request(t.Context(), types.ReconcileRequest{})
 	require.NoError(t, err)
 	assert.Contains(t, result.Error, "deleted externally")
 	assert.True(t, result.ReplacementRequired)
@@ -771,7 +849,7 @@ func TestReadinessKeepsProvisionedIdentityPendingUntilReconcile(t *testing.T) {
 	assert.Zero(t, ops.snapshot().Updates, "pending resources must not be converged before readiness")
 
 	ops.setReady()
-	result, err := ingress.Object[restate.Void, types.ReconcileResult](client, "KernelTestResource", "readiness", "Reconcile").Request(t.Context(), restate.Void{})
+	result, err := ingress.Object[types.ReconcileRequest, types.ReconcileResult](client, "KernelTestResource", "readiness", "Reconcile").Request(t.Context(), types.ReconcileRequest{})
 	require.NoError(t, err)
 	assert.False(t, result.Drift)
 	assert.Equal(t, types.StatusReady, status(t, client, "readiness").Status)
@@ -838,7 +916,7 @@ func TestPendingReadinessFailureDuringReconcileIsVisibilityOnly(t *testing.T) {
 	ops.observed.Failed = true
 	ops.mu.Unlock()
 
-	result, err := ingress.Object[restate.Void, types.ReconcileResult](client, "KernelTestResource", key, "Reconcile").Request(t.Context(), restate.Void{})
+	result, err := ingress.Object[types.ReconcileRequest, types.ReconcileResult](client, "KernelTestResource", key, "Reconcile").Request(t.Context(), types.ReconcileRequest{})
 	require.NoError(t, err, "Reconcile exposes provider failure in its result instead of failing the handler")
 	assert.Contains(t, result.Error, "provider entered FAILED state")
 	assert.Equal(t, types.StatusError, status(t, client, key).Status)
@@ -864,7 +942,7 @@ func TestConvergeWhilePendingIsUnconditionalForManagedAndSilentForObserved(t *te
 		assert.Equal(t, 1, ops.snapshot().Updates, "capability invokes Converge even though ordinary HasDrift is false")
 		assert.Equal(t, types.StatusPending, status(t, client, key).Status)
 
-		_, err = ingress.Object[restate.Void, types.ReconcileResult](client, "KernelTestResource", key, "Reconcile").Request(t.Context(), restate.Void{})
+		_, err = ingress.Object[types.ReconcileRequest, types.ReconcileResult](client, "KernelTestResource", key, "Reconcile").Request(t.Context(), types.ReconcileRequest{})
 		require.NoError(t, err)
 		assert.Equal(t, 2, ops.snapshot().Updates, "managed pending reconciliation invokes Converge unconditionally")
 	})
@@ -887,6 +965,25 @@ func TestConvergeWhilePendingIsUnconditionalForManagedAndSilentForObserved(t *te
 		assert.Equal(t, types.StatusError, status(t, client, key).Status)
 	})
 
+	t.Run("pending Reconcile preserves ignored observed fields", func(t *testing.T) {
+		ops := &fakeOperations{}
+		client := restatetest.Start(t, restate.Reflect(kernel.MustNew(newDescriptor(ops))), restate.Reflect(driftSink{})).Ingress()
+		key := "managed-pending-ignore"
+		_, err := provisionWithLifecycle(t, client, key, testSpec{Name: "desired-name", Value: "desired-value"}, types.LifecyclePolicy{
+			Reconcile: types.ReconcileModeAuto, IgnoreChanges: []string{"value"},
+		})
+		require.NoError(t, err)
+		ops.mutateName("external-name")
+		ops.mutate("external-value")
+
+		_, err = ingress.Object[types.ReconcileRequest, types.ReconcileResult](client, "KernelTestResource", key, "Reconcile").Request(t.Context(), types.ReconcileRequest{})
+		require.NoError(t, err)
+		ops.mu.Lock()
+		defer ops.mu.Unlock()
+		assert.Equal(t, "desired-name", ops.observed.Name)
+		assert.Equal(t, "external-value", ops.observed.Value, "pending correction must not write ignored values")
+	})
+
 	t.Run("observed Reconcile", func(t *testing.T) {
 		ops := &fakeOperations{observed: testObserved{ID: "provider-pending", Name: "resource", Value: "current"}}
 		client := restatetest.Start(t, restate.Reflect(kernel.MustNew(newDescriptor(ops))), restate.Reflect(driftSink{})).Ingress()
@@ -896,7 +993,7 @@ func TestConvergeWhilePendingIsUnconditionalForManagedAndSilentForObserved(t *te
 		require.NoError(t, err)
 		assert.Equal(t, types.StatusPending, status(t, client, "observed-pending").Status)
 
-		_, err = ingress.Object[restate.Void, types.ReconcileResult](client, "KernelTestResource", "observed-pending", "Reconcile").Request(t.Context(), restate.Void{})
+		_, err = ingress.Object[types.ReconcileRequest, types.ReconcileResult](client, "KernelTestResource", "observed-pending", "Reconcile").Request(t.Context(), types.ReconcileRequest{})
 		require.NoError(t, err)
 		assert.Zero(t, ops.snapshot().Updates, "observed pending resources remain provider-silent")
 	})

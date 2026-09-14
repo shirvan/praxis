@@ -93,7 +93,8 @@ func (o *genericOperations) Create(ctx restate.ObjectContext, desired ECRReposit
 		}
 		return created, createErr
 	}, classifyRepositoryMutation)
-	return kernel.CreateResult[ECRRepositoryOutputs]{SeedOutputs: outputsFromObserved(observed)}, err
+	return kernel.CreateResult[ECRRepositoryOutputs]{Created: err == nil,
+		SeedOutputs: outputsFromObserved(observed)}, err
 }
 
 func (o *genericOperations) Converge(ctx restate.ObjectContext, desired ECRRepositorySpec, observed ObservedState, currentOutputs ECRRepositoryOutputs) (ECRRepositoryOutputs, error) {

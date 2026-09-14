@@ -108,7 +108,8 @@ func (o *kernelOperations) Create(ctx restate.ObjectContext, desired SubnetSpec)
 	_, err = drivers.RunAWS(ctx, func(rc restate.RunContext) (restate.Void, error) {
 		return restate.Void{}, api.WaitUntilAvailable(rc, subnetID)
 	}, classifyMutation)
-	return kernel.CreateResult[SubnetOutputs]{SeedOutputs: SubnetOutputs{SubnetId: subnetID}}, err
+	return kernel.CreateResult[SubnetOutputs]{Created: subnetID != "",
+		SeedOutputs: SubnetOutputs{SubnetId: subnetID}}, err
 }
 
 func (o *kernelOperations) Converge(ctx restate.ObjectContext, desired SubnetSpec, observed ObservedState, currentOutputs SubnetOutputs) (SubnetOutputs, error) {

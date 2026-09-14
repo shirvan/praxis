@@ -102,7 +102,8 @@ func (o *genericTableOperations) Create(ctx restate.ObjectContext, desired Dynam
 			return kernel.CreateResult[DynamoDBTableOutputs]{}, err
 		}
 	}
-	return kernel.CreateResult[DynamoDBTableOutputs]{SeedOutputs: outputsFromObserved(observed)}, nil
+	return kernel.CreateResult[DynamoDBTableOutputs]{Created: true,
+		SeedOutputs: outputsFromObserved(observed)}, nil
 }
 
 func (o *genericTableOperations) ConvergeProvisionChange(_ restate.ObjectContext, previous, next DynamoDBTableSpec, _ ObservedState, currentOutputs DynamoDBTableOutputs) (DynamoDBTableOutputs, error) {

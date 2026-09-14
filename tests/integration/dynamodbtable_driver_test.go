@@ -173,9 +173,9 @@ func TestDynamoDBTableReconcile_DetectsAndCorrectsTagDrift(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	result, err := ingress.Object[restate.Void, types.ReconcileResult](
+	result, err := ingress.Object[types.ReconcileRequest, types.ReconcileResult](
 		client, dynamodbtable.ServiceName, key, "Reconcile",
-	).Request(t.Context(), restate.Void{})
+	).Request(t.Context(), types.ReconcileRequest{})
 	require.NoError(t, err)
 	assert.True(t, result.Drift, "tag drift should be detected")
 	assert.True(t, result.Correcting, "managed mode should correct tag drift")
@@ -208,9 +208,9 @@ func TestDynamoDBTableReconcile_DetectsAndCorrectsThroughputDrift(t *testing.T) 
 	})
 	require.NoError(t, err)
 
-	result, err := ingress.Object[restate.Void, types.ReconcileResult](
+	result, err := ingress.Object[types.ReconcileRequest, types.ReconcileResult](
 		client, dynamodbtable.ServiceName, key, "Reconcile",
-	).Request(t.Context(), restate.Void{})
+	).Request(t.Context(), types.ReconcileRequest{})
 	require.NoError(t, err)
 	assert.True(t, result.Drift, "throughput drift should be detected")
 	assert.True(t, result.Correcting, "managed mode should correct throughput drift")
@@ -231,9 +231,9 @@ func TestDynamoDBTableReconcile_DetectsExternalDelete(t *testing.T) {
 	_, err := ddbClient.DeleteTable(context.Background(), &ddbsdk.DeleteTableInput{TableName: aws.String(name)})
 	require.NoError(t, err)
 
-	result, err := ingress.Object[restate.Void, types.ReconcileResult](
+	result, err := ingress.Object[types.ReconcileRequest, types.ReconcileResult](
 		client, dynamodbtable.ServiceName, key, "Reconcile",
-	).Request(t.Context(), restate.Void{})
+	).Request(t.Context(), types.ReconcileRequest{})
 	require.NoError(t, err)
 	assert.Contains(t, result.Error, "deleted externally", "external deletion should be surfaced as an error")
 

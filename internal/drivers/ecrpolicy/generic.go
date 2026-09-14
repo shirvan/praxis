@@ -93,9 +93,10 @@ func (o *genericOperations) Create(ctx restate.ObjectContext, desired ECRLifecyc
 	_, err = drivers.RunAWS(ctx, func(rc restate.RunContext) (restate.Void, error) {
 		return restate.Void{}, api.PutLifecyclePolicy(rc, desired)
 	}, classifyLifecyclePolicyMutation)
-	return kernel.CreateResult[ECRLifecyclePolicyOutputs]{SeedOutputs: ECRLifecyclePolicyOutputs{
-		RepositoryName: desired.RepositoryName,
-	}}, err
+	return kernel.CreateResult[ECRLifecyclePolicyOutputs]{Created: err == nil,
+		SeedOutputs: ECRLifecyclePolicyOutputs{
+			RepositoryName: desired.RepositoryName,
+		}}, err
 }
 
 func (o *genericOperations) Converge(ctx restate.ObjectContext, desired ECRLifecyclePolicySpec, observed ObservedState, currentOutputs ECRLifecyclePolicyOutputs) (ECRLifecyclePolicyOutputs, error) {

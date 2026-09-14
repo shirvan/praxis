@@ -112,6 +112,7 @@ func (o *genericOperations) Create(ctx restate.ObjectContext, desired ListenerRu
 		return api.CreateRule(runCtx, desired.ListenerArn, desired)
 	}, classifyListenerRuleMutation)
 	return kernel.CreateResult[ListenerRuleOutputs]{
+		Created:     err == nil,
 		SeedOutputs: ListenerRuleOutputs{RuleArn: arn, Priority: desired.Priority},
 	}, err
 }

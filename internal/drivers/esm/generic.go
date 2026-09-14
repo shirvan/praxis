@@ -108,7 +108,8 @@ func (o *genericOperations) Create(ctx restate.ObjectContext, desired EventSourc
 		}
 		return api.CreateEventSourceMapping(rc, desired)
 	}, classifyESMMutation)
-	return kernel.CreateResult[EventSourceMappingOutputs]{SeedOutputs: outputs}, err
+	return kernel.CreateResult[EventSourceMappingOutputs]{Created: err == nil,
+		SeedOutputs: outputs}, err
 }
 func (o *genericOperations) ConvergeProvisionChange(_ restate.ObjectContext, previous, next EventSourceMappingSpec, _ ObservedState, currentOutputs EventSourceMappingOutputs) (EventSourceMappingOutputs, error) {
 	if previous.EventSourceArn != "" && previous.EventSourceArn != next.EventSourceArn || startingPositionChanged(previous, next) {

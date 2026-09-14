@@ -257,7 +257,7 @@ func TestNATGWReconcile_TagDrift(t *testing.T) {
 	_, err = ec2Client.DeleteTags(context.Background(), &ec2sdk.DeleteTagsInput{Resources: []string{outputs.NatGatewayId}, Tags: []ec2types.Tag{{Key: aws.String("env")}}})
 	require.NoError(t, err)
 
-	result, err := ingress.Object[restate.Void, types.ReconcileResult](client, "NATGateway", key, "Reconcile").Request(t.Context(), restate.Void{})
+	result, err := ingress.Object[types.ReconcileRequest, types.ReconcileResult](client, "NATGateway", key, "Reconcile").Request(t.Context(), types.ReconcileRequest{})
 	require.NoError(t, err)
 	assert.True(t, result.Drift)
 	assert.True(t, result.Correcting)

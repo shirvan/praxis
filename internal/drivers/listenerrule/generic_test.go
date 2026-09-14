@@ -266,7 +266,7 @@ func TestGenericListenerRuleDriftImmutableAndExternalDelete(t *testing.T) {
 		observed.Actions = []RuleAction{{Type: "fixed-response", FixedResponseConfig: &FixedResponseConfig{StatusCode: "503"}}}
 		observed.Tags = map[string]string{"env": "old", "praxis:managed-key": key}
 	})
-	result, err := ingress.Object[restate.Void, types.ReconcileResult](client, ServiceName, key, "Reconcile").Request(t.Context(), restate.Void{})
+	result, err := ingress.Object[types.ReconcileRequest, types.ReconcileResult](client, ServiceName, key, "Reconcile").Request(t.Context(), types.ReconcileRequest{})
 	require.NoError(t, err)
 	assert.True(t, result.Drift)
 	assert.True(t, result.Correcting)
@@ -286,7 +286,7 @@ func TestGenericListenerRuleDriftImmutableAndExternalDelete(t *testing.T) {
 	key = "us-east-1~gone"
 	outputs = provisionListenerRule(t, client, key, listenerRuleSpec(16))
 	api.remove(outputs.RuleArn)
-	result, err = ingress.Object[restate.Void, types.ReconcileResult](client, ServiceName, key, "Reconcile").Request(t.Context(), restate.Void{})
+	result, err = ingress.Object[types.ReconcileRequest, types.ReconcileResult](client, ServiceName, key, "Reconcile").Request(t.Context(), types.ReconcileRequest{})
 	require.NoError(t, err)
 	assert.True(t, result.ReplacementRequired)
 	assert.Equal(t, 1, api.snapshot().Creates)

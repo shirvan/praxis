@@ -111,7 +111,8 @@ func (o *genericOperations) Create(ctx restate.ObjectContext, desired AuroraClus
 	_, err = drivers.RunAWS(ctx, func(rc restate.RunContext) (restate.Void, error) {
 		return restate.Void{}, api.WaitUntilAvailable(rc, desired.ClusterIdentifier)
 	}, classifyClusterMutation)
-	return kernel.CreateResult[AuroraClusterOutputs]{SeedOutputs: AuroraClusterOutputs{ClusterIdentifier: desired.ClusterIdentifier, ARN: arn}}, err
+	return kernel.CreateResult[AuroraClusterOutputs]{Created: arn != "",
+		SeedOutputs: AuroraClusterOutputs{ClusterIdentifier: desired.ClusterIdentifier, ARN: arn}}, err
 }
 func (o *genericOperations) Converge(ctx restate.ObjectContext, desired AuroraClusterSpec, observed ObservedState, currentOutputs AuroraClusterOutputs) (AuroraClusterOutputs, error) {
 	if err := validateExisting(desired, observed); err != nil {

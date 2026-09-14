@@ -228,9 +228,9 @@ func TestDBParameterGroupReconcile_DetectsTagDrift(t *testing.T) {
 		t.Skip("Moto does not apply AddTagsToResource to DB parameter groups")
 	}
 
-	result, err := ingress.Object[restate.Void, types.ReconcileResult](
+	result, err := ingress.Object[types.ReconcileRequest, types.ReconcileResult](
 		client, "DBParameterGroup", key, "Reconcile",
-	).Request(t.Context(), restate.Void{})
+	).Request(t.Context(), types.ReconcileRequest{})
 	require.NoError(t, err)
 	assert.True(t, result.Drift, "drift should be detected")
 	assert.True(t, result.Correcting, "managed mode should correct drift")

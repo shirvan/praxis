@@ -198,11 +198,37 @@ func TestGenericS3IgnoreChangesUsesSemanticEncryptionDiff(t *testing.T) {
 	api.setEncryption("AES256")
 	before := api.snapshot()
 
-	result, err := ingress.Object[restate.Void, types.ReconcileResult](client, ServiceName, key, "Reconcile").Request(t.Context(), restate.Void{})
+	result, err := ingress.Object[types.ReconcileRequest, types.ReconcileResult](client, ServiceName, key, "Reconcile").Request(t.Context(), types.ReconcileRequest{})
 	require.NoError(t, err)
 	assert.False(t, result.Drift)
 	assert.False(t, result.Correcting)
 	assert.Equal(t, before.Updates, api.snapshot().Updates, "ignored mismatched-shape field must not be corrected")
+}
+
+func TestGenericS3MixedIgnoredAndActionableDriftPreservesIgnoredEncryption(t *testing.T) {
+	api := &statefulS3API{}
+	client := setupGenericS3(t, api)
+	key := "mixed-ignored-encryption"
+	spec := S3BucketSpec{
+		Account: "test", BucketName: key, Region: "us-east-1", Versioning: true,
+		Encryption: EncryptionSpec{Enabled: true, Algorithm: "aws:kms"}, Tags: map[string]string{},
+	}
+	_, err := provisionS3(t, client, key, spec, types.LifecyclePolicy{
+		Reconcile: types.ReconcileModeAuto, IgnoreChanges: []string{"encryption.algorithm"},
+	})
+	require.NoError(t, err)
+	api.mu.Lock()
+	api.observed.VersioningStatus = "Suspended"
+	api.observed.EncryptionAlgo = "AES256"
+	api.mu.Unlock()
+
+	result, err := ingress.Object[types.ReconcileRequest, types.ReconcileResult](client, ServiceName, key, "Reconcile").Request(t.Context(), types.ReconcileRequest{})
+	require.NoError(t, err)
+	assert.True(t, result.Correcting)
+	api.mu.Lock()
+	defer api.mu.Unlock()
+	assert.Equal(t, "Enabled", api.observed.VersioningStatus)
+	assert.Equal(t, "AES256", api.observed.EncryptionAlgo, "correction must not write an ignored encryption value")
 }
 
 func cloneStringMap(input map[string]string) map[string]string {

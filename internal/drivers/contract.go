@@ -11,7 +11,7 @@
 //	Provision(ctx restate.ObjectContext, spec T) (OutputsT, error)
 //	Import(ctx restate.ObjectContext, ref types.ImportRef) (OutputsT, error)
 //	Delete(ctx restate.ObjectContext) error
-//	Reconcile(ctx restate.ObjectContext) (types.ReconcileResult, error)
+//	Reconcile(ctx restate.ObjectContext, request types.ReconcileRequest) (types.ReconcileResult, error)
 //
 // SHARED HANDLERS (ObjectSharedContext — concurrent reads, read-only state):
 //

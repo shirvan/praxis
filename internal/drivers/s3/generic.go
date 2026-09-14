@@ -91,6 +91,7 @@ func (o *kernelOperations) Create(ctx restate.ObjectContext, desired S3BucketSpe
 		return restate.Void{}, api.CreateBucket(rc, desired.BucketName, desired.Region)
 	}, classifyMutation)
 	return kernel.CreateResult[S3BucketOutputs]{
+		Created:     err == nil,
 		SeedOutputs: S3BucketOutputs{BucketName: desired.BucketName, Region: desired.Region},
 	}, err
 }

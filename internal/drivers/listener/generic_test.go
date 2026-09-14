@@ -190,7 +190,7 @@ func TestGenericListenerDriftImmutableExternal(t *testing.T) {
 	key := "us-east-1~x"
 	o := provisionListener(t, c, key, s)
 	a.force(o.ListenerArn, func(x *ObservedState) { x.Protocol = "HTTPS" })
-	r, e := ingress.Object[restate.Void, types.ReconcileResult](c, ServiceName, key, "Reconcile").Request(t.Context(), restate.Void{})
+	r, e := ingress.Object[types.ReconcileRequest, types.ReconcileResult](c, ServiceName, key, "Reconcile").Request(t.Context(), types.ReconcileRequest{})
 	require.NoError(t, e)
 	assert.True(t, r.Drift)
 	assert.True(t, r.Correcting)
@@ -204,7 +204,7 @@ func TestGenericListenerDriftImmutableExternal(t *testing.T) {
 	key = "us-east-1~gone"
 	o = provisionListener(t, c, key, s)
 	a.remove(o.ListenerArn)
-	r, e = ingress.Object[restate.Void, types.ReconcileResult](c, ServiceName, key, "Reconcile").Request(t.Context(), restate.Void{})
+	r, e = ingress.Object[types.ReconcileRequest, types.ReconcileResult](c, ServiceName, key, "Reconcile").Request(t.Context(), types.ReconcileRequest{})
 	require.NoError(t, e)
 	assert.True(t, r.ReplacementRequired)
 }

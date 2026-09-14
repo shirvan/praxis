@@ -84,7 +84,8 @@ func (o *genericOperations) Create(ctx restate.ObjectContext, desired DashboardS
 	_, err = drivers.RunAWS(ctx, func(rc restate.RunContext) ([]ValidationMessage, error) {
 		return api.PutDashboard(rc, desired)
 	}, classifyDashboardMutation)
-	return kernel.CreateResult[DashboardOutputs]{SeedOutputs: DashboardOutputs{DashboardName: desired.DashboardName}}, err
+	return kernel.CreateResult[DashboardOutputs]{Created: err == nil,
+		SeedOutputs: DashboardOutputs{DashboardName: desired.DashboardName}}, err
 }
 
 func (o *genericOperations) ConvergeProvisionChange(_ restate.ObjectContext, previous, next DashboardSpec, _ ObservedState, currentOutputs DashboardOutputs) (DashboardOutputs, error) {

@@ -113,7 +113,8 @@ func (o *genericOperations) Create(ctx restate.ObjectContext, desired AMISpec) (
 		}
 		return api.CopyImage(rc, desired)
 	}, classifyAMIMutation)
-	return kernel.CreateResult[AMIOutputs]{SeedOutputs: AMIOutputs{ImageId: id, Name: desired.Name}}, err
+	return kernel.CreateResult[AMIOutputs]{Created: err == nil,
+		SeedOutputs: AMIOutputs{ImageId: id, Name: desired.Name}}, err
 }
 func (o *genericOperations) ConvergeProvisionChange(_ restate.ObjectContext, previous, next AMISpec, _ ObservedState, currentOutputs AMIOutputs) (AMIOutputs, error) {
 	if previous.Name != "" && previous.Name != next.Name || !reflect.DeepEqual(previous.Source, next.Source) {

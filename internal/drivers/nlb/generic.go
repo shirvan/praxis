@@ -120,7 +120,8 @@ func (o *genericOperations) Create(ctx restate.ObjectContext, desired NLBSpec) (
 		return kernel.CreateResult[NLBOutputs]{}, err
 	}
 	_, err = waitForActive(ctx, api, outputs.LoadBalancerArn)
-	return kernel.CreateResult[NLBOutputs]{SeedOutputs: outputs}, err
+	return kernel.CreateResult[NLBOutputs]{Created: outputs.LoadBalancerArn != "",
+		SeedOutputs: outputs}, err
 }
 
 func (o *genericOperations) Converge(ctx restate.ObjectContext, desired NLBSpec, observed ObservedState, currentOutputs NLBOutputs) (NLBOutputs, error) {

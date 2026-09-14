@@ -126,7 +126,8 @@ func (o *genericOperations) Create(ctx restate.ObjectContext, desired VPCPeering
 		}
 		return api.CreateVPCPeeringConnection(rc, desired)
 	}, classifyVPCPeeringCreate)
-	return kernel.CreateResult[VPCPeeringOutputs]{SeedOutputs: VPCPeeringOutputs{VpcPeeringConnectionId: id}}, err
+	return kernel.CreateResult[VPCPeeringOutputs]{Created: err == nil,
+		SeedOutputs: VPCPeeringOutputs{VpcPeeringConnectionId: id}}, err
 }
 
 func (o *genericOperations) ConvergeProvisionChange(_ restate.ObjectContext, previous, next VPCPeeringSpec, _ ObservedState, currentOutputs VPCPeeringOutputs) (VPCPeeringOutputs, error) {

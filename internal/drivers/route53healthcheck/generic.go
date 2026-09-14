@@ -88,7 +88,8 @@ func (o *genericOperations) Create(ctx restate.ObjectContext, desired HealthChec
 		// partial creation when applying tags failed after the check was allocated.
 		return api.CreateHealthCheck(rc, desired)
 	}, classifyHealthCheckCreate)
-	return kernel.CreateResult[HealthCheckOutputs]{SeedOutputs: HealthCheckOutputs{HealthCheckId: strings.TrimSpace(healthCheckID)}}, err
+	return kernel.CreateResult[HealthCheckOutputs]{Created: err == nil,
+		SeedOutputs: HealthCheckOutputs{HealthCheckId: strings.TrimSpace(healthCheckID)}}, err
 }
 
 func (o *genericOperations) Converge(ctx restate.ObjectContext, desired HealthCheckSpec, observed ObservedState, currentOutputs HealthCheckOutputs) (HealthCheckOutputs, error) {

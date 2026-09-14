@@ -174,7 +174,7 @@ func TestGenericRDSInstancePasswordChangeIsProvisionOnly(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, []string{"new-secret"}, api.passwords())
 	api.force("password", func(o *ObservedState) { o.InstanceClass = "db.t3.small" })
-	_, err = ingress.Object[restate.Void, types.ReconcileResult](client, ServiceName, key, "Reconcile").Request(t.Context(), restate.Void{})
+	_, err = ingress.Object[types.ReconcileRequest, types.ReconcileResult](client, ServiceName, key, "Reconcile").Request(t.Context(), types.ReconcileRequest{})
 	require.NoError(t, err)
 	assert.Equal(t, []string{"new-secret", ""}, api.passwords(), "Reconcile may converge visible fields but never sends the write-only password")
 }

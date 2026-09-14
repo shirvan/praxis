@@ -220,7 +220,7 @@ func TestGenericMetricAlarmReconcileConvergesConfigurationActionsAndTags(t *test
 	before := api.snapshot()
 	api.injectDrift()
 
-	result, err := ingress.Object[restate.Void, types.ReconcileResult](client, ServiceName, key, "Reconcile").Request(t.Context(), restate.Void{})
+	result, err := ingress.Object[types.ReconcileRequest, types.ReconcileResult](client, ServiceName, key, "Reconcile").Request(t.Context(), types.ReconcileRequest{})
 	require.NoError(t, err)
 	assert.True(t, result.Drift)
 	assert.True(t, result.Correcting)
@@ -298,7 +298,7 @@ func TestGenericMetricAlarmExternalDeleteIsVisibilityOnly(t *testing.T) {
 	creates := api.snapshot().Creates
 	api.removeExternally()
 
-	result, err := ingress.Object[restate.Void, types.ReconcileResult](client, ServiceName, key, "Reconcile").Request(t.Context(), restate.Void{})
+	result, err := ingress.Object[types.ReconcileRequest, types.ReconcileResult](client, ServiceName, key, "Reconcile").Request(t.Context(), types.ReconcileRequest{})
 	require.NoError(t, err)
 	assert.True(t, result.ReplacementRequired)
 	assert.Contains(t, result.Error, "MetricAlarm resource was deleted externally")

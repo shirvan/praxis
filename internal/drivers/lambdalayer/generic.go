@@ -84,7 +84,8 @@ func (o *genericOperations) Create(ctx restate.ObjectContext, desired LambdaLaye
 		return kernel.CreateResult[LambdaLayerOutputs]{}, drivers.ClassifyCredentialError(err)
 	}
 	outputs, err := publishConfiguredLayer(ctx, api, desired)
-	return kernel.CreateResult[LambdaLayerOutputs]{SeedOutputs: outputs}, err
+	return kernel.CreateResult[LambdaLayerOutputs]{Created: err == nil,
+		SeedOutputs: outputs}, err
 }
 func (o *genericOperations) ConvergeProvisionChange(ctx restate.ObjectContext, previous, next LambdaLayerSpec, _ ObservedState, currentOutputs LambdaLayerOutputs) (LambdaLayerOutputs, error) {
 	if previous.LayerName != "" && previous.LayerName != next.LayerName {

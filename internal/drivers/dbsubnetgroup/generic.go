@@ -112,7 +112,8 @@ func (o *genericOperations) Create(ctx restate.ObjectContext, desired DBSubnetGr
 		}
 		return api.CreateDBSubnetGroup(rc, desired)
 	}, classifyDBSubnetGroupCreate)
-	return kernel.CreateResult[DBSubnetGroupOutputs]{SeedOutputs: DBSubnetGroupOutputs{GroupName: desired.GroupName, ARN: arn}}, err
+	return kernel.CreateResult[DBSubnetGroupOutputs]{Created: err == nil,
+		SeedOutputs: DBSubnetGroupOutputs{GroupName: desired.GroupName, ARN: arn}}, err
 }
 
 func (o *genericOperations) Converge(ctx restate.ObjectContext, desired DBSubnetGroupSpec, observed ObservedState, currentOutputs DBSubnetGroupOutputs) (DBSubnetGroupOutputs, error) {

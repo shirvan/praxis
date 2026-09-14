@@ -183,13 +183,13 @@ func TestGenericLayerPublishHookAndExternalVersionDrift(t *testing.T) {
 	o, err = provisionLayer(t, c, key, s, types.ReconcileModeAuto)
 	require.NoError(t, err)
 	assert.Equal(t, int64(2), o.Version)
-	r, err := ingress.Object[restate.Void, types.ReconcileResult](c, ServiceName, key, "Reconcile").Request(t.Context(), restate.Void{})
+	r, err := ingress.Object[types.ReconcileRequest, types.ReconcileResult](c, ServiceName, key, "Reconcile").Request(t.Context(), types.ReconcileRequest{})
 	require.NoError(t, err)
 	assert.False(t, r.Drift)
 	external := s
 	external.Description = "external"
 	api.externalPublish(external)
-	r, err = ingress.Object[restate.Void, types.ReconcileResult](c, ServiceName, key, "Reconcile").Request(t.Context(), restate.Void{})
+	r, err = ingress.Object[types.ReconcileRequest, types.ReconcileResult](c, ServiceName, key, "Reconcile").Request(t.Context(), types.ReconcileRequest{})
 	require.NoError(t, err)
 	assert.True(t, r.Drift)
 	assert.True(t, r.Correcting)
@@ -199,7 +199,7 @@ func TestGenericLayerPublishHookAndExternalVersionDrift(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, int64(4), outputs.Version)
 	before := api.snapshot()
-	r, err = ingress.Object[restate.Void, types.ReconcileResult](c, ServiceName, key, "Reconcile").Request(t.Context(), restate.Void{})
+	r, err = ingress.Object[types.ReconcileRequest, types.ReconcileResult](c, ServiceName, key, "Reconcile").Request(t.Context(), types.ReconcileRequest{})
 	require.NoError(t, err)
 	assert.False(t, r.Drift)
 	assert.Equal(t, before.Creates, api.snapshot().Creates, "a corrected layer must reconcile idempotently")
@@ -221,7 +221,7 @@ func TestGenericLayerExternalVersionCorrectionFailureIsVisibleAndDoesNotAdvanceO
 	api.externalPublish(external)
 	api.failPublish(&smithy.GenericAPIError{Code: "InvalidParameterValueException", Message: "invalid layer artifact"})
 
-	result, err := ingress.Object[restate.Void, types.ReconcileResult](c, ServiceName, key, "Reconcile").Request(t.Context(), restate.Void{})
+	result, err := ingress.Object[types.ReconcileRequest, types.ReconcileResult](c, ServiceName, key, "Reconcile").Request(t.Context(), types.ReconcileRequest{})
 	require.NoError(t, err)
 	assert.True(t, result.Drift)
 	assert.True(t, result.Correcting)
@@ -231,7 +231,7 @@ func TestGenericLayerExternalVersionCorrectionFailureIsVisibleAndDoesNotAdvanceO
 	assert.Equal(t, outputs.Version, stored.Version, "failed republish must not claim a new managed version")
 	assert.Equal(t, types.StatusError, statusForLayer(t, c, key).Status)
 
-	visible, err := ingress.Object[restate.Void, types.ReconcileResult](c, ServiceName, key, "Reconcile").Request(t.Context(), restate.Void{})
+	visible, err := ingress.Object[types.ReconcileRequest, types.ReconcileResult](c, ServiceName, key, "Reconcile").Request(t.Context(), types.ReconcileRequest{})
 	require.NoError(t, err)
 	assert.True(t, visible.Drift)
 	assert.False(t, visible.Correcting, "error-state reconciliation remains visibility-only")
@@ -255,7 +255,7 @@ func TestGenericLayerPermissionSyncAfterPublishUsesJournalReplayAndRollback(t *t
 		api.externalPublish(external)
 		api.failPermissionOnce(errors.New("temporary permission service failure"))
 
-		result, err := ingress.Object[restate.Void, types.ReconcileResult](client, ServiceName, key, "Reconcile").Request(t.Context(), restate.Void{})
+		result, err := ingress.Object[types.ReconcileRequest, types.ReconcileResult](client, ServiceName, key, "Reconcile").Request(t.Context(), types.ReconcileRequest{})
 		require.NoError(t, err)
 		assert.True(t, result.Drift)
 		assert.True(t, result.Correcting)
@@ -278,7 +278,7 @@ func TestGenericLayerPermissionSyncAfterPublishUsesJournalReplayAndRollback(t *t
 		api.externalPublish(external)
 		api.failPermissionOnce(&smithy.GenericAPIError{Code: "InvalidParameterValueException", Message: "invalid permission"})
 
-		result, err := ingress.Object[restate.Void, types.ReconcileResult](client, ServiceName, key, "Reconcile").Request(t.Context(), restate.Void{})
+		result, err := ingress.Object[types.ReconcileRequest, types.ReconcileResult](client, ServiceName, key, "Reconcile").Request(t.Context(), types.ReconcileRequest{})
 		require.NoError(t, err)
 		assert.True(t, result.Drift)
 		assert.True(t, result.Correcting)

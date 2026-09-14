@@ -124,7 +124,7 @@ func (o *genericOperations) Create(ctx restate.ObjectContext, desired KeyPairSpe
 	}
 	seed := created
 	seed.PrivateKeyMaterial = ""
-	result := kernel.CreateResult[KeyPairOutputs]{SeedOutputs: seed}
+	result := kernel.CreateResult[KeyPairOutputs]{Created: true, SeedOutputs: seed}
 	if created.PrivateKeyMaterial != "" {
 		// This complete response is returned once and journaled by Restate, but
 		// the kernel never copies it into durable State.Outputs.

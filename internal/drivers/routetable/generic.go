@@ -134,7 +134,8 @@ func (o *genericOperations) Create(ctx restate.ObjectContext, desired RouteTable
 		}
 		return api.CreateRouteTable(rc, desired)
 	}, classifyRouteTableCreate)
-	return kernel.CreateResult[RouteTableOutputs]{SeedOutputs: RouteTableOutputs{RouteTableId: id, VpcId: desired.VpcId}}, err
+	return kernel.CreateResult[RouteTableOutputs]{Created: err == nil,
+		SeedOutputs: RouteTableOutputs{RouteTableId: id, VpcId: desired.VpcId}}, err
 }
 
 func (o *genericOperations) Converge(ctx restate.ObjectContext, desired RouteTableSpec, observed ObservedState, currentOutputs RouteTableOutputs) (RouteTableOutputs, error) {

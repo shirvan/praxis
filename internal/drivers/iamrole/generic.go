@@ -91,7 +91,8 @@ func (o *kernelOperations) Create(ctx restate.ObjectContext, desired IAMRoleSpec
 		arn, roleID, runErr := api.CreateRole(rc, desired)
 		return IAMRoleOutputs{Arn: arn, RoleId: roleID, RoleName: desired.RoleName}, runErr
 	}, classifyMutation)
-	return kernel.CreateResult[IAMRoleOutputs]{SeedOutputs: outputs}, err
+	return kernel.CreateResult[IAMRoleOutputs]{Created: err == nil,
+		SeedOutputs: outputs}, err
 }
 
 func (o *kernelOperations) ConvergeProvisionChange(_ restate.ObjectContext, previous, next IAMRoleSpec, _ ObservedState, currentOutputs IAMRoleOutputs) (IAMRoleOutputs, error) {

@@ -116,9 +116,10 @@ func (o *genericOperations) Create(ctx restate.ObjectContext, desired DBParamete
 		}
 		return api.CreateParameterGroup(rc, desired)
 	}, classifyDBParameterGroupCreate)
-	return kernel.CreateResult[DBParameterGroupOutputs]{SeedOutputs: DBParameterGroupOutputs{
-		GroupName: desired.GroupName, ARN: arn, Family: desired.Family, Type: desired.Type,
-	}}, err
+	return kernel.CreateResult[DBParameterGroupOutputs]{Created: err == nil,
+		SeedOutputs: DBParameterGroupOutputs{
+			GroupName: desired.GroupName, ARN: arn, Family: desired.Family, Type: desired.Type,
+		}}, err
 }
 
 func (o *genericOperations) Converge(ctx restate.ObjectContext, desired DBParameterGroupSpec, observed ObservedState, currentOutputs DBParameterGroupOutputs) (DBParameterGroupOutputs, error) {

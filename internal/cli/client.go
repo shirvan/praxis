@@ -317,9 +317,9 @@ func (c *Client) GetResourceStatus(ctx context.Context, kind, key string) (*type
 // resource key. The handler compares actual cloud state against the desired
 // spec and, in Managed mode, corrects any drift.
 func (c *Client) ReconcileResource(ctx context.Context, kind, key string) (*types.ReconcileResult, error) {
-	resp, err := ingress.Object[restate.Void, types.ReconcileResult](
+	resp, err := ingress.Object[types.ReconcileRequest, types.ReconcileResult](
 		c.rc, kind, escapeKey(key), "Reconcile",
-	).Request(ctx, restate.Void{})
+	).Request(ctx, types.ReconcileRequest{})
 	if err != nil {
 		return nil, fmt.Errorf("reconcile %s/%s: %w", kind, key, err)
 	}

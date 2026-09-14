@@ -91,7 +91,8 @@ func (o *kernelOperations) Create(ctx restate.ObjectContext, desired IAMGroupSpe
 		arn, groupID, runErr := api.CreateGroup(rc, desired)
 		return IAMGroupOutputs{Arn: arn, GroupId: groupID, GroupName: desired.GroupName}, runErr
 	}, classifyMutation)
-	return kernel.CreateResult[IAMGroupOutputs]{SeedOutputs: outputs}, err
+	return kernel.CreateResult[IAMGroupOutputs]{Created: err == nil,
+		SeedOutputs: outputs}, err
 }
 
 func (o *kernelOperations) ConvergeProvisionChange(_ restate.ObjectContext, previous, next IAMGroupSpec, _ ObservedState, currentOutputs IAMGroupOutputs) (IAMGroupOutputs, error) {

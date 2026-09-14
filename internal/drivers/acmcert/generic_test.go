@@ -243,7 +243,7 @@ func TestGenericCertificateConvergesMutableDrift(t *testing.T) {
 		observed.Options.CertificateTransparencyLoggingPreference = "DISABLED"
 		observed.Tags["env"] = "stale"
 	})
-	result, err := ingress.Object[restate.Void, types.ReconcileResult](client, ServiceName, key, "Reconcile").Request(t.Context(), restate.Void{})
+	result, err := ingress.Object[types.ReconcileRequest, types.ReconcileResult](client, ServiceName, key, "Reconcile").Request(t.Context(), types.ReconcileRequest{})
 	require.NoError(t, err)
 	assert.True(t, result.Drift)
 	assert.True(t, result.Correcting)
@@ -259,7 +259,7 @@ func TestGenericCertificateExternalDeleteRequiresReplacement(t *testing.T) {
 	outputs := provisionCertificate(t, client, key, certificateSpec("gone.example.com"))
 	api.remove(outputs.CertificateArn)
 	before := api.snapshot()
-	result, err := ingress.Object[restate.Void, types.ReconcileResult](client, ServiceName, key, "Reconcile").Request(t.Context(), restate.Void{})
+	result, err := ingress.Object[types.ReconcileRequest, types.ReconcileResult](client, ServiceName, key, "Reconcile").Request(t.Context(), types.ReconcileRequest{})
 	require.NoError(t, err)
 	assert.True(t, result.ReplacementRequired)
 	assert.Equal(t, before.Creates, api.snapshot().Creates)
