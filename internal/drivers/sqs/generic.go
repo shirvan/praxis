@@ -47,9 +47,7 @@ func newGenericSQSQueueDriverWithFactory(auth authservice.AuthClient, factory fu
 			}
 			spec = applyDefaults(spec)
 			if spec.Region == "" {
-				if spec.Region == "" {
-					spec.Region = region
-				}
+				spec.Region = region
 			}
 			// ManagedKey is internal ownership metadata. The Restate object key is
 			// the only current alpha identity; caller-provided values are ignored.

@@ -36,9 +36,7 @@ func newGenericAMIDriverWithFactory(auth authservice.AuthClient, factory func(aw
 				return AMISpec{}, drivers.ClassifyCredentialError(err)
 			}
 			if spec.Region == "" {
-				if spec.Region == "" {
-					spec.Region = region
-				}
+				spec.Region = region
 			}
 			if spec.Name == "" {
 				spec.Name = strings.TrimSpace(spec.Tags["Name"])

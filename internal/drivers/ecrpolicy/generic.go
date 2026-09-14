@@ -46,9 +46,7 @@ func newGenericECRLifecyclePolicyDriverWithFactory(auth authservice.AuthClient, 
 			spec.RepositoryName = strings.TrimSpace(spec.RepositoryName)
 			spec.LifecyclePolicyText = strings.TrimSpace(spec.LifecyclePolicyText)
 			if spec.Region == "" {
-				if spec.Region == "" {
-					spec.Region = region
-				}
+				spec.Region = region
 			}
 			spec.ManagedKey = restate.Key(ctx)
 			return spec, nil

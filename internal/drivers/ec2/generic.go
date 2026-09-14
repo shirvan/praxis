@@ -47,9 +47,7 @@ func NewGenericEC2InstanceDriverWithFactory(auth authservice.AuthClient, factory
 			}
 			spec.Region = strings.TrimSpace(spec.Region)
 			if spec.Region == "" {
-				if spec.Region == "" {
-					spec.Region = region
-				}
+				spec.Region = region
 			}
 			spec.ImageId = strings.TrimSpace(spec.ImageId)
 			spec.InstanceType = strings.TrimSpace(spec.InstanceType)

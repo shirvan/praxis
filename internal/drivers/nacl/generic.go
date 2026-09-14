@@ -39,9 +39,7 @@ func newGenericNetworkACLDriverWithFactory(auth authservice.AuthClient, factory 
 				return NetworkACLSpec{}, drivers.ClassifyCredentialError(err)
 			}
 			if spec.Region == "" {
-				if spec.Region == "" {
-					spec.Region = region
-				}
+				spec.Region = region
 			}
 			spec.ManagedKey = restate.Key(ctx)
 			normalized, err := normalizeSpec(spec)

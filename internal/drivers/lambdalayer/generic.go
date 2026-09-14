@@ -35,9 +35,7 @@ func newGenericLambdaLayerDriverWithFactory(auth authservice.AuthClient, factory
 			}
 			spec = applyDefaults(spec)
 			if spec.Region == "" {
-				if spec.Region == "" {
-					spec.Region = region
-				}
+				spec.Region = region
 			}
 			spec.ManagedKey = restate.Key(ctx)
 			return spec, nil

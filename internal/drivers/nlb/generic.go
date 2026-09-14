@@ -49,9 +49,7 @@ func newGenericNLBDriverWithFactory(auth authservice.AuthClient, factory func(aw
 			}
 			spec = applyDefaults(spec)
 			if spec.Region == "" {
-				if spec.Region == "" {
-					spec.Region = region
-				}
+				spec.Region = region
 			}
 			spec.ManagedKey = restate.Key(ctx)
 			spec.Tags = drivers.FilterPraxisTags(spec.Tags)

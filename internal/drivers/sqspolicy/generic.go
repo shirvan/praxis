@@ -47,9 +47,7 @@ func newGenericSQSQueuePolicyDriverWithFactory(auth authservice.AuthClient, fact
 			spec.QueueName = strings.TrimSpace(spec.QueueName)
 			spec.Policy = strings.TrimSpace(spec.Policy)
 			if spec.Region == "" {
-				if spec.Region == "" {
-					spec.Region = region
-				}
+				spec.Region = region
 			}
 			return spec, nil
 		},

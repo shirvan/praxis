@@ -44,9 +44,7 @@ func newGenericVPCPeeringDriverWithFactory(auth authservice.AuthClient, factory 
 				return VPCPeeringSpec{}, drivers.ClassifyCredentialError(err)
 			}
 			if spec.Region == "" {
-				if spec.Region == "" {
-					spec.Region = region
-				}
+				spec.Region = region
 			}
 			if err := validateSpec(spec, region); err != nil {
 				return VPCPeeringSpec{}, err
